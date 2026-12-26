@@ -1,0 +1,192 @@
+import {afterEach, describe, expect, it, vi} from "vitest";
+import {SubtitlePanel, type PanelCallbacks} from "../../src/ui/panel";
+import {DEFAULT_SETTINGS} from "../../src/settings/settings-service";
+import type {VideoIdentity} from "../../src/identity/video-identity";
+
+function makeCallbacks(): PanelCallbacks {
+    return {
+        onImportFile: vi.fn(),
+        onSearch: vi.fn(),
+        onSelectResult: vi.fn(),
+        onPreviewResult: vi.fn(),
+        onDownloadResult: vi.fn(),
+        onSelectCachedSubtitle: vi.fn(),
+        onRestoreRemote: vi.fn(),
+        onStyleChange: vi.fn(),
+        onOffsetChange: vi.fn(),
+        onToggleSubtitle: vi.fn(),
+        onAutoSearchChange: vi.fn(),
+        onShortcutChange: vi.fn(),
+        onClearCache: vi.fn(),
+        onDeleteSubtitle: vi.fn(),
+        onCleanupCache: vi.fn(),
+        onDeduplicateCache: vi.fn(),
+        onExportAll: vi.fn(),
+        onRefreshSync: vi.fn(),
+        onClearRemoteSync: vi.fn(),
+        onPositioningChange: vi.fn(),
+        onCheckProviders: vi.fn(),
+        onBackfillSources: vi.fn(),
+    };
+}
+
+const identity: VideoIdentity = {
+    videoKey: "id:file-1|dur:100",
+    fileId: "file-1",
+    originalFileName: "ABC-123.mp4",
+    normalizedFileName: "ABC 123",
+    code: "ABC-123",
+    duration: 100,
+    confidence: "strong",
+    source: "115-dom",
+};
+
+let panel: SubtitlePanel | null = null;
+
+afterEach(() => {
+    panel?.dispose();
+    panel = null;
+    document.body.replaceChildren();
+});
+
+async function mountPanel(): Promise<{
+    panel: SubtitlePanel;
+    root: ShadowRoot;
+    callbacks: PanelCallbacks;
+}> {
+    const callbacks = makeCallbacks();
+    const instance = new SubtitlePanel(callbacks);
+    instance.mount();
+    instance.setSettings(DEFAULT_SETTINGS);
+    instance.setIdentity(identity);
+    instance.show("subs");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const root = (instance as unknown as {root: ShadowRoot}).root;
+    panel = instance;
+    return {panel: instance, root, callbacks};
+}
+
+describe("SubtitlePanel accessibility", () => {
+    it("tab 具备 tablist/tab/tabpanel 语义并支持方向键切换", async () => {
+        const {root} = await mountPanel();
+        const tabs = root.querySelector<HTMLElement>('[role="tablist"]');
+        expect(tabs).not.toBeNull();
+        expect(root.querySelector('[role="tabpanel"]')).not.toBeNull();
+        expect(root.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("字幕");
+
+        tabs?.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowRight", bubbles: true}));
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        const selected = root.querySelector('[role="tab"][aria-selected="true"]');
+        expect(selected?.textContent).toBe("样式");
+    });
+
+
+    it("点击在线结果的「使用」会触发回调", async () => {
+        const {panel, root, callbacks} = await mountPanel();
+        panel.setProgress({
+            providerStates: {},
+            results: [{
+                providerId: "xunlei",
+                sourceId: "source-1",
+                title: "ABC-123.srt",
+                format: "srt",
+            }],
+            done: true,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        const useButton = [...root.querySelectorAll<HTMLButtonElement>("button")]
+            .find((button) => button.textContent === "使用");
+        expect(useButton).toBeDefined();
+        useButton?.click();
+        expect(callbacks.onSelectResult).toHaveBeenCalledTimes(1);
+    });
+
+    it("showConfirm 返回 Promise 并由按钮结束", async () => {
+        const {panel, root} = await mountPanel();
+        const promise = panel.showConfirm("确定继续？");
+        const dialog = root.querySelector<HTMLElement>('[role="dialog"][aria-label="确认操作"]');
+        expect(dialog).not.toBeNull();
+        const buttons = dialog?.querySelectorAll<HTMLButtonElement>(".modal-actions button");
+        expect(buttons).toHaveLength(2);
+        buttons?.[1].click();
+        await expect(promise).resolves.toBe(true);
+    });
+
+    it("toast 使用 aria-live 状态区域", async () => {
+        const {panel, root} = await mountPanel();
+        panel.showToast("测试提示");
+        const toast = root.querySelector<HTMLElement>('.toast');
+        expect(toast?.getAttribute("role")).toBe("status");
+        expect(toast?.getAttribute("aria-live")).toBe("polite");
+    });
+});
+
+describe("SubtitlePanel fullscreen host", () => {
+    function mockFullscreenElement(element: Element | null): () => void {
+        Object.defineProperty(document, "fullscreenElement", {
+            configurable: true,
+            get: () => element,
+        });
+        return () => {
+            delete (document as unknown as Record<string, unknown>).fullscreenElement;
+        };
+    }
+
+    it("全屏进入时把面板宿主移入全屏元素，退出后回到 body", async () => {
+        const {root} = await mountPanel();
+        const hostEl = root.host;
+        const fullscreenEl = document.createElement("div");
+        document.body.appendChild(fullscreenEl);
+        const restore = mockFullscreenElement(fullscreenEl);
+        try {
+            document.dispatchEvent(new Event("fullscreenchange"));
+            expect(hostEl.parentElement).toBe(fullscreenEl);
+            // 面板本身仍处于打开状态，shadow root 随宿主一起移动。
+            expect(root.querySelector(".panel.open")).not.toBeNull();
+
+            Object.defineProperty(document, "fullscreenElement", {
+                configurable: true,
+                get: () => null,
+            });
+            document.dispatchEvent(new Event("fullscreenchange"));
+            expect(hostEl.parentElement).toBe(document.body);
+        } finally {
+            restore();
+        }
+    });
+
+    it("全屏元素是 video 本身时不把宿主移入 video", async () => {
+        const {root} = await mountPanel();
+        const hostEl = root.host;
+        const video = document.createElement("video");
+        document.body.appendChild(video);
+        const restore = mockFullscreenElement(video);
+        try {
+            document.dispatchEvent(new Event("fullscreenchange"));
+            expect(hostEl.parentElement).toBe(document.body);
+        } finally {
+            restore();
+        }
+    });
+
+    it("全屏期间宿主被页面重绘移除时，再次打开面板会重新挂回全屏元素", async () => {
+        const {panel, root} = await mountPanel();
+        const hostEl = root.host;
+        const fullscreenEl = document.createElement("div");
+        document.body.appendChild(fullscreenEl);
+        const restore = mockFullscreenElement(fullscreenEl);
+        try {
+            document.dispatchEvent(new Event("fullscreenchange"));
+            expect(hostEl.parentElement).toBe(fullscreenEl);
+
+            hostEl.remove();
+            expect(hostEl.isConnected).toBe(false);
+
+            panel.hide();
+            panel.show("subs");
+            expect(hostEl.parentElement).toBe(fullscreenEl);
+        } finally {
+            restore();
+        }
+    });
+});

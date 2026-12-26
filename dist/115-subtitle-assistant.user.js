@@ -2062,11 +2062,28 @@
 			this.host.appendChild(container);
 			this.container = container;
 			this.buildShell();
+			this.syncHostAttachment();
 			document.addEventListener("pointerdown", this.handleDocumentPointerDown, true);
 			document.addEventListener("keydown", this.handleDocumentKeyDown, true);
+			document.addEventListener("fullscreenchange", this.handleFullscreenChange);
 			window.addEventListener("resize", this.handleViewportChange);
 			window.addEventListener("scroll", this.handleViewportChange, true);
 		}
+		resolveHostTarget() {
+			const fs = document.fullscreenElement;
+			if (fs instanceof HTMLElement && !(fs instanceof HTMLMediaElement) && fs !== document.documentElement && fs !== document.body && fs !== this.container) return fs;
+			return document.body;
+		}
+		syncHostAttachment() {
+			const container = this.container;
+			if (!container) return;
+			const target = this.resolveHostTarget();
+			if (container.parentElement !== target) target.appendChild(container);
+		}
+		handleFullscreenChange = () => {
+			this.syncHostAttachment();
+			if (this.visible) this.positionPanel();
+		};
 		setIdentity(identity) {
 			if (this.identity?.videoKey !== identity?.videoKey) this.codeDraft = null;
 			this.identity = identity;
@@ -2108,6 +2125,7 @@
 		}
 		show(tab = this.activeTab) {
 			this.visible = true;
+			this.syncHostAttachment();
 			this.setActiveTab(tab);
 			this.panelEl?.classList.add("open");
 			this.positionPanel();
@@ -3083,6 +3101,7 @@
 		positionPanel() {
 			const panel = this.panelEl;
 			if (!panel) return;
+			this.syncHostAttachment();
 			const margin = 8;
 			const width = panel.offsetWidth || 400;
 			const height = panel.offsetHeight || 420;
@@ -3128,6 +3147,7 @@
 			this.teardownPlayerControls();
 			document.removeEventListener("pointerdown", this.handleDocumentPointerDown, true);
 			document.removeEventListener("keydown", this.handleDocumentKeyDown, true);
+			document.removeEventListener("fullscreenchange", this.handleFullscreenChange);
 			window.removeEventListener("resize", this.handleViewportChange);
 			window.removeEventListener("scroll", this.handleViewportChange, true);
 			this.closePreview();

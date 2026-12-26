@@ -383,6 +383,9 @@ export type PlayerState =
 ### 5.6 全屏处理
 
 自定义字幕覆盖层必须位于当前全屏元素的 DOM 子树内，才能在浏览器原生全屏时显示。
+同理，字幕面板/弹窗/toast 的宿主默认挂在 `document.body` 下，进入元素全屏后也不可见；
+`SubtitlePanel` 需监听 `fullscreenchange`，全屏元素不是媒体元素或 `<html>`/`<body>` 时把宿主移入
+`document.fullscreenElement`，退出全屏后移回 `document.body`。
 
 需要区分：
 

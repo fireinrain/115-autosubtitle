@@ -205,12 +205,50 @@ export class SubtitlePanel {
     this.container = container;
 
     this.buildShell();
+    this.syncHostAttachment();
 
     document.addEventListener("pointerdown", this.handleDocumentPointerDown, true);
     document.addEventListener("keydown", this.handleDocumentKeyDown, true);
+    document.addEventListener("fullscreenchange", this.handleFullscreenChange);
     window.addEventListener("resize", this.handleViewportChange);
     window.addEventListener("scroll", this.handleViewportChange, true);
   }
+
+  /**
+   * 面板宿主应挂载的位置。
+   *
+   * Fullscreen API 进入元素全屏后，浏览器只渲染全屏元素的子树（top layer）；
+   * 挂在 document.body 下的面板/弹窗/toast 不会显示，即使全屏内仍能看到 CC 按钮。
+   * 实测路径：115.com/players/video/* 播放器全屏时全屏元素包含控制栏，
+   * 所以把宿主移动进 document.fullscreenElement 即可恢复显示。
+   * 全屏元素若是 video 本身或 <html>/<body>，则无需（也无法）移动。
+   */
+  private resolveHostTarget(): HTMLElement {
+    const fs = document.fullscreenElement;
+    if (
+        fs instanceof HTMLElement &&
+        !(fs instanceof HTMLMediaElement) &&
+        fs !== document.documentElement &&
+        fs !== document.body &&
+        fs !== this.container
+    ) {
+      return fs;
+    }
+    return document.body;
+  }
+
+  /** 全屏切换或播放器重绘移除宿主后，把宿主重新挂到可渲染的父节点。 */
+  private syncHostAttachment(): void {
+    const container = this.container;
+    if (!container) return;
+    const target = this.resolveHostTarget();
+    if (container.parentElement !== target) target.appendChild(container);
+  }
+
+  private handleFullscreenChange = (): void => {
+    this.syncHostAttachment();
+    if (this.visible) this.positionPanel();
+  };
 
   setIdentity(identity: VideoIdentity | null): void {
     if (this.identity?.videoKey !== identity?.videoKey) this.codeDraft = null;
@@ -264,6 +302,8 @@ export class SubtitlePanel {
 
   show(tab: PanelTab = this.activeTab): void {
     this.visible = true;
+    // 打开前先确认宿主仍在可渲染的父节点里（全屏元素可能被 115 重绘替换）。
+    this.syncHostAttachment();
     this.setActiveTab(tab);
     this.panelEl?.classList.add("open");
     this.positionPanel();
@@ -1507,6 +1547,7 @@ export class SubtitlePanel {
   private positionPanel(): void {
     const panel = this.panelEl;
     if (!panel) return;
+    this.syncHostAttachment();
 
     const margin = 8;
     const width = panel.offsetWidth || 400;
@@ -1563,6 +1604,7 @@ export class SubtitlePanel {
     this.teardownPlayerControls();
     document.removeEventListener("pointerdown", this.handleDocumentPointerDown, true);
     document.removeEventListener("keydown", this.handleDocumentKeyDown, true);
+    document.removeEventListener("fullscreenchange", this.handleFullscreenChange);
     window.removeEventListener("resize", this.handleViewportChange);
     window.removeEventListener("scroll", this.handleViewportChange, true);
     this.closePreview();

@@ -82,6 +82,18 @@
 - 若全屏元素是 `video` 本身，当前挂在 `#js-video_box` 下的 overlay 不会显示，需要回退方案。
 - 代码已增加 `fullscreenchange` 检测：全屏元素不包含 overlay 宿主时 toast 提示，不再静默无字幕；TextTrack 回退仍未实现。
 
+### 5.1 新版播放页全屏时字幕面板不可见（2026-12-27 修复，待复验）
+
+- 现象（用户反馈）：`https://115.com/players/video/*` 播放器进入全屏后点击 CC，面板不显示；CC 按钮本身可见。
+- 原因：面板宿主（`div.userscript-panel-host`，含面板/弹窗/toast）固定挂在 `document.body` 下；
+  Fullscreen API 进入元素全屏后浏览器只渲染全屏元素子树，宿主不在其中所以不可见。
+  这也说明新版全屏元素包含控制栏（CC 可见），但具体是播放器根容器还是更外层祖先未实测。
+- 修复：`SubtitlePanel` 监听 `fullscreenchange`，全屏元素不是 `<video>`/媒体元素或 `<html>`/`<body>` 时，
+  把宿主移入 `document.fullscreenElement`，退出全屏后移回 `document.body`；打开面板与重新定位时也会补挂，
+  防止 115 重绘把宿主移出 DOM。overlay 仍挂在播放器容器（`overlayHost`）内，不受影响。
+- 待复验：新版桌面全屏下打开面板/弹窗/toast 是否正常显示；退出全屏后回落到 body；
+  旧版 `115vod.com` 全屏元素仍未实测。
+
 ## 6. 视频切换
 
 实测 2026-11-03（生产构建，Chrome，`https://115vod.com/`，分享播放页播放列表切换）。

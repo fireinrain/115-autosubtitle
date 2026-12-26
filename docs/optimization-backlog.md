@@ -49,6 +49,8 @@
 - 本次尝试启动 Chrome 远程调试时 DevTools HTTP 端点不可用，未能在真实页面完成全屏元素检查。
 - 验证方法：进入桌面全屏后检查 `document.fullscreenElement` 是 `video`、播放器根容器还是页面根节点，并确认
   overlay/提示是否符合预期。
+- 2026-12-27：新版播放页全屏下点 CC 面板不可见已定位（宿主挂在 `body`，不在全屏元素子树内）并修复为
+  全屏时把面板宿主移入 `document.fullscreenElement`、退出时移回 `body`；仍待真机复验全屏元素实际类型与显示效果。
 - 若全屏元素是 `<video>`，需要评估原生 `TextTrack` fallback；目前只做明确提示，不宣称支持。
 
 ### 3.2 移动端与窄视口

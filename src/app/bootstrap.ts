@@ -495,6 +495,8 @@ export async function bootstrap(): Promise<void> {
     const abort = new AbortController();
     activeSearchAbort = abort;
     const requestId = ++searchRequestId;
+    // 每次搜索都从「全部」来源开始展示。
+    panel.resetSourceFilter();
 
     const identity = origin;
     // 搜索期间用户可能切换视频。用发起时的文件身份和代次做校验，

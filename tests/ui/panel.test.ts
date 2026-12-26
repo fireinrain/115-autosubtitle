@@ -190,3 +190,161 @@ describe("SubtitlePanel fullscreen host", () => {
         }
     });
 });
+
+describe("SubtitlePanel 在线结果来源 Tab", () => {
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+    function makeResult(providerId: string, sourceId: string, title: string) {
+        return {providerId, sourceId, title, format: "srt" as const};
+    }
+
+    function sourceTabs(root: ShadowRoot): HTMLButtonElement[] {
+        return [...root.querySelectorAll<HTMLButtonElement>(".source-tab")];
+    }
+
+    it("展示 全部/迅雷/SubtitleCat/AVSub 四个 Tab 并带数量，默认选中全部", async () => {
+        const {panel, root} = await mountPanel();
+        panel.setProgress({
+            providerStates: {
+                xunlei: {providerId: "xunlei", status: "success", resultCount: 1},
+                subtitlecat: {providerId: "subtitlecat", status: "no-results", resultCount: 0},
+                avsub: {providerId: "avsub", status: "success", resultCount: 1},
+            },
+            results: [
+                makeResult("xunlei", "x-1", "迅雷字幕A"),
+                makeResult("avsub", "a-1", "AVSub字幕B"),
+            ],
+            done: true,
+        });
+        await flush();
+
+        const tabs = sourceTabs(root);
+        expect(tabs.map((tab) => tab.textContent)).toEqual([
+            "全部(2)",
+            "迅雷(1)",
+            "SubtitleCat(0)",
+            "AVSub(1)",
+        ]);
+        expect(tabs[0].getAttribute("aria-pressed")).toBe("true");
+        expect(tabs[0].classList.contains("active")).toBe(true);
+        // 全部模式下两条结果都显示
+        expect(root.textContent).toContain("迅雷字幕A");
+        expect(root.textContent).toContain("AVSub字幕B");
+    });
+
+    it("点击来源 Tab 只展示该来源列表，再点全部恢复", async () => {
+        const {panel, root} = await mountPanel();
+        panel.setProgress({
+            providerStates: {
+                xunlei: {providerId: "xunlei", status: "success", resultCount: 1},
+                subtitlecat: {providerId: "subtitlecat", status: "no-results", resultCount: 0},
+                avsub: {providerId: "avsub", status: "success", resultCount: 1},
+            },
+            results: [
+                makeResult("xunlei", "x-1", "迅雷字幕A"),
+                makeResult("avsub", "a-1", "AVSub字幕B"),
+            ],
+            done: true,
+        });
+        await flush();
+
+        sourceTabs(root).find((tab) => tab.textContent === "AVSub(1)")?.click();
+        await flush();
+
+        expect(root.textContent).toContain("AVSub字幕B");
+        expect(root.textContent).not.toContain("迅雷字幕A");
+        const avsubTab = sourceTabs(root).find((tab) => tab.dataset.sourceTab === "avsub");
+        expect(avsubTab?.getAttribute("aria-pressed")).toBe("true");
+
+        sourceTabs(root).find((tab) => tab.dataset.sourceTab === "all")?.click();
+        await flush();
+        expect(root.textContent).toContain("AVSub字幕B");
+        expect(root.textContent).toContain("迅雷字幕A");
+    });
+
+    it("选中来源没有结果且失败时给出该来源的失败提示", async () => {
+        const {panel, root} = await mountPanel();
+        panel.setProgress({
+            providerStates: {
+                xunlei: {providerId: "xunlei", status: "success", resultCount: 1},
+                subtitlecat: {
+                    providerId: "subtitlecat",
+                    status: "error",
+                    resultCount: 0,
+                    errorMessage: "站点超时",
+                },
+                avsub: {providerId: "avsub", status: "no-results", resultCount: 0},
+            },
+            results: [makeResult("xunlei", "x-1", "迅雷字幕A")],
+            done: true,
+        });
+        await flush();
+
+        sourceTabs(root).find((tab) => tab.textContent === "SubtitleCat(0)")?.click();
+        await flush();
+        expect(root.querySelector(".empty")?.textContent).toContain("SubtitleCat 搜索失败：站点超时");
+
+        sourceTabs(root).find((tab) => tab.textContent === "AVSub(0)")?.click();
+        await flush();
+        expect(root.querySelector(".empty")?.textContent).toBe("AVSub 没有搜索到字幕");
+    });
+
+    it("搜索进行中未返回的来源显示省略号，空列表提示正在搜索", async () => {
+        const {panel, root} = await mountPanel();
+        panel.setProgress({
+            providerStates: {
+                xunlei: {providerId: "xunlei", status: "searching", resultCount: 0},
+                subtitlecat: {providerId: "subtitlecat", status: "pending", resultCount: 0},
+                avsub: {providerId: "avsub", status: "pending", resultCount: 0},
+            },
+            results: [],
+            done: false,
+        });
+        await flush();
+
+        expect(sourceTabs(root).map((tab) => tab.textContent)).toEqual([
+            "全部(0)",
+            "迅雷(…)",
+            "SubtitleCat(…)",
+            "AVSub(…)",
+        ]);
+        expect(root.querySelector(".empty")?.textContent).toBe("正在搜索，请稍候…");
+    });
+
+    it("新一轮搜索开始时来源筛选重置为全部", async () => {
+        const {panel, root} = await mountPanel();
+        const providerStates = {
+            xunlei: {providerId: "xunlei", status: "success" as const, resultCount: 1},
+            subtitlecat: {providerId: "subtitlecat", status: "no-results" as const, resultCount: 0},
+            avsub: {providerId: "avsub", status: "success" as const, resultCount: 1},
+        };
+        panel.setProgress({
+            providerStates,
+            results: [
+                makeResult("xunlei", "x-1", "迅雷字幕A"),
+                makeResult("avsub", "a-1", "AVSub字幕B"),
+            ],
+            done: true,
+        });
+        await flush();
+
+        sourceTabs(root).find((tab) => tab.dataset.sourceTab === "avsub")?.click();
+        await flush();
+        expect(root.textContent).not.toContain("迅雷字幕A");
+
+        panel.setProgress({
+            providerStates: {
+                xunlei: {providerId: "xunlei", status: "searching", resultCount: 0},
+                subtitlecat: {providerId: "subtitlecat", status: "searching", resultCount: 0},
+                avsub: {providerId: "avsub", status: "searching", resultCount: 0},
+            },
+            results: [],
+            done: false,
+        });
+        await flush();
+
+        const allTab = sourceTabs(root).find((tab) => tab.dataset.sourceTab === "all");
+        expect(allTab?.getAttribute("aria-pressed")).toBe("true");
+        expect(allTab?.classList.contains("active")).toBe(true);
+    });
+});

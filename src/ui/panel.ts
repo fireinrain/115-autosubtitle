@@ -44,86 +44,253 @@ const TABS: Array<{ id: PanelTab; label: string }> = [
 ];
 
 const PANEL_CSS = `
-  :host { all: initial; }
+  :host {
+    all: initial;
+    --ink-0: #15171a;
+    --ink-1: #1b1e22;
+    --ink-2: #23272d;
+    --ink-3: #2c3138;
+    --rule: rgba(255, 255, 255, 0.07);
+    --rule-strong: rgba(255, 255, 255, 0.14);
+    --text-1: #ece9e4;
+    --text-2: #9aa0a8;
+    --text-3: #676e77;
+    --amber: #e0a458;
+    --amber-dim: rgba(224, 164, 88, 0.13);
+    --amber-line: rgba(224, 164, 88, 0.42);
+    --sage: #8daf83;
+    --sage-dim: rgba(141, 175, 131, 0.13);
+    --brick: #d07a6e;
+    --brick-dim: rgba(208, 122, 110, 0.13);
+    --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
   * { box-sizing: border-box; }
   .panel {
     position: fixed; display: none; flex-direction: column;
-    width: min(400px, calc(100vw - 16px)); max-height: min(62vh, 620px);
-    background: #1e1e2e; color: #cdd6f4;
-    border: 1px solid #45475a; border-radius: 10px;
-    box-shadow: 0 12px 40px rgba(0,0,0,.55);
-    font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    width: min(400px, calc(100vw - 16px)); max-height: min(64vh, 640px);
+    background: var(--ink-0); color: var(--text-1);
+    border: 1px solid var(--rule-strong); border-radius: 10px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .35);
+    font: 13px/1.55 var(--font);
     color-scheme: dark;
     overflow: hidden;
+    -webkit-font-smoothing: antialiased;
   }
   .panel.open { display: flex; }
-  .header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: #181825; border-bottom: 1px solid #313244; }
-  .title { flex: 1; font-size: 13px; font-weight: 600; }
-  .pill { border: 1px solid #45475a; background: #313244; color: #cdd6f4; border-radius: 999px; padding: 2px 10px; font-size: 11px; cursor: pointer; }
-  .pill.on { background: #a6e3a1; border-color: #a6e3a1; color: #1e1e2e; }
-  .pill.off { color: #a6adc8; }
-  .close { background: none; border: none; color: #a6adc8; font-size: 18px; line-height: 1; cursor: pointer; padding: 0 2px; }
-  .close:hover { color: #f38ba8; }
-  .tabs { display: flex; gap: 2px; padding: 8px 8px 0; background: #181825; }
-  .tab { flex: 1; padding: 6px 0; background: none; border: none; border-bottom: 2px solid transparent; color: #a6adc8; font-size: 12px; cursor: pointer; }
-  .tab:hover { color: #cdd6f4; }
-  .tab.active { color: #89b4fa; border-bottom-color: #89b4fa; }
-  .body { flex: 1; padding: 12px; overflow-y: auto; }
-  .section { margin-bottom: 14px; }
-  .section-title { font-size: 11px; color: #a6adc8; margin-bottom: 6px; display: flex; justify-content: space-between; }
-  .info { padding: 8px 10px; background: #313244; border-radius: 6px; font-size: 12px; color: #a6adc8; margin-bottom: 8px; word-break: break-all; }
-  .info b { color: #cdd6f4; font-weight: 500; }
+  .header { display: flex; align-items: center; gap: 10px; padding: 12px 14px 10px; }
+  .title { flex: 1; display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; letter-spacing: .02em; }
+  .title::before { content: ""; width: 6px; height: 6px; border-radius: 2px; background: var(--amber); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 10px 3px 8px; border: 1px solid var(--rule); border-radius: 999px;
+    background: transparent; color: var(--text-2);
+    font: 11px/1.5 var(--font); cursor: pointer;
+    transition: color .15s, border-color .15s, background .15s;
+  }
+  .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); }
+  .pill.on { color: var(--text-1); border-color: var(--rule-strong); }
+  .pill.on::before { background: var(--amber); }
+  .pill.off::before { background: transparent; box-shadow: inset 0 0 0 1px var(--text-3); }
+  .pill:hover { background: var(--ink-1); }
+  .close {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 24px; height: 24px; padding: 0; border: none; border-radius: 5px;
+    background: none; color: var(--text-3); font: 17px/1 var(--font); cursor: pointer;
+    transition: color .15s, background .15s;
+  }
+  .close:hover { color: var(--text-1); background: var(--ink-2); }
+  .tabs { display: flex; gap: 22px; padding: 0 14px; border-bottom: 1px solid var(--rule); }
+  .tab {
+    position: relative; flex: none; padding: 6px 0 9px;
+    background: none; border: none; color: var(--text-3);
+    font: 12.5px/1.4 var(--font); letter-spacing: .02em; cursor: pointer;
+    transition: color .15s;
+  }
+  .tab:hover { color: var(--text-2); }
+  .tab.active { color: var(--text-1); }
+  .tab.active::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
+    border-radius: 1px 1px 0 0; background: var(--amber);
+  }
+  .body {
+    flex: 1; padding: 14px 14px 16px; overflow-y: auto; overscroll-behavior: contain;
+    scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .16) transparent;
+  }
+  .body::-webkit-scrollbar { width: 8px; }
+  .body::-webkit-scrollbar-track { background: transparent; }
+  .body::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .13); border-radius: 4px; border: 2px solid var(--ink-0); }
+  .section { margin-bottom: 18px; }
+  .section:last-child { margin-bottom: 0; }
+  .section-title {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 8px; font-size: 11px; font-weight: 600; letter-spacing: .06em;
+    color: var(--text-3);
+  }
+  .source-tabs { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: -2px 0 10px; }
+  .source-tab {
+    position: relative; flex: none; padding: 3px 0 6px;
+    background: none; border: none; color: var(--text-3);
+    font: 12px/1.4 var(--font); cursor: pointer; font-variant-numeric: tabular-nums;
+    transition: color .15s;
+  }
+  .source-tab:hover { color: var(--text-2); }
+  .source-tab.active { color: var(--text-1); font-weight: 500; }
+  .source-tab.active::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1.5px;
+    border-radius: 1px; background: var(--amber);
+  }
+  .source-tab .source-count { margin-left: 2px; color: var(--text-3); font-weight: 400; }
+  .source-tab.active .source-count { color: var(--amber); }
+  .info {
+    padding: 8px 10px; margin-bottom: 8px; border-radius: 7px;
+    background: var(--ink-1); font-size: 12px; line-height: 1.65;
+    color: var(--text-2); word-break: break-all;
+  }
+  .info b { color: var(--text-1); font-weight: 500; }
   .row { display: flex; gap: 8px; align-items: center; }
   .row + .row { margin-top: 8px; }
-  .slider { flex: 1; min-width: 0; accent-color: #89b4fa; }
-  .value { min-width: 58px; text-align: right; font-size: 12px; color: #a6adc8; font-variant-numeric: tabular-nums; }
-  .field-label { min-width: 62px; font-size: 12px; color: #a6adc8; }
-  .input { flex: 1; min-width: 0; padding: 6px 10px; background: #313244; border: 1px solid #45475a; border-radius: 6px; color: #cdd6f4; font-size: 13px; }
-  .input:focus { outline: none; border-color: #89b4fa; }
-  .input:focus-visible, .btn:focus-visible, .tab:focus-visible, .pill:focus-visible, .close:focus-visible {
-    outline: 2px solid #89b4fa; outline-offset: 2px;
+  .field-label { flex: 0 0 auto; min-width: 62px; white-space: nowrap; font-size: 12px; color: var(--text-2); }
+  .value {
+    flex: 0 0 58px; text-align: right; font-size: 12px; color: var(--text-2);
+    font-variant-numeric: tabular-nums;
   }
-  select.input { cursor: pointer; }
-  .btn { padding: 6px 12px; background: #89b4fa; color: #1e1e2e; border: none; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 500; white-space: nowrap; }
-  .btn:hover { background: #74c7ec; }
-  .btn:disabled { opacity: .5; cursor: default; }
-  .btn-ghost { background: #313244; color: #cdd6f4; border: 1px solid #45475a; }
-  .btn-ghost:hover { background: #45475a; }
-  .btn-sm { padding: 3px 9px; font-size: 11px; }
-  .btn-danger { background: #f38ba8; }
-  .btn-danger:hover { background: #eba0ac; }
-  .result { padding: 9px 10px; background: #313244; border: 1px solid transparent; border-radius: 6px; margin-bottom: 6px; }
-  .result.active { border-color: #a6e3a1; background: rgba(166,227,161,.10); box-shadow: inset 3px 0 0 #a6e3a1; }
-  .result.active .result-title { color: #a6e3a1; }
+  .slider {
+    -webkit-appearance: none; appearance: none;
+    flex: 1; min-width: 0; height: 18px; margin: 0;
+    background: transparent; cursor: pointer;
+  }
+  .slider::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: rgba(255, 255, 255, .13); }
+  .slider::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 12px; height: 12px; margin-top: -4.5px; border: none; border-radius: 50%;
+    background: var(--amber); box-shadow: 0 0 0 3px transparent;
+    transition: box-shadow .15s;
+  }
+  .slider:hover::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--amber-dim); }
+  .slider:focus-visible { outline: none; }
+  .slider:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--amber-line); }
+  .slider::-moz-range-track { height: 3px; border-radius: 2px; background: rgba(255, 255, 255, .13); }
+  .slider::-moz-range-thumb { width: 12px; height: 12px; border: none; border-radius: 50%; background: var(--amber); }
+  .input {
+    flex: 1; min-width: 0; height: 30px; padding: 0 10px;
+    background: var(--ink-1); border: 1px solid var(--rule); border-radius: 6px;
+    color: var(--text-1); font: 13px/1.4 var(--font);
+    transition: border-color .15s, background .15s;
+  }
+  .input::placeholder { color: var(--text-3); }
+  .input:hover { border-color: var(--rule-strong); }
+  .input:focus { outline: none; border-color: var(--amber); }
+  .input:focus-visible, .btn:focus-visible, .tab:focus-visible, .source-tab:focus-visible, .pill:focus-visible, .close:focus-visible {
+    outline: 2px solid var(--amber); outline-offset: 2px;
+  }
+  .input:focus-visible { outline: none; }
+  select.input { cursor: pointer; padding-right: 6px; }
+  .color-input {
+    width: 44px; height: 26px; padding: 0; cursor: pointer;
+    background: var(--ink-1); border: 1px solid var(--rule-strong); border-radius: 6px;
+  }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    height: 30px; padding: 0 12px;
+    background: var(--amber); color: #1c1509;
+    border: 1px solid transparent; border-radius: 6px;
+    font: 500 12.5px/1 var(--font); white-space: nowrap; cursor: pointer;
+    transition: filter .15s, background .15s, border-color .15s, color .15s;
+  }
+  .btn:hover { filter: brightness(1.07); }
+  .btn:active { filter: brightness(.94); }
+  .btn:disabled { opacity: .42; cursor: default; filter: none; }
+  .btn-ghost { background: transparent; color: var(--text-1); border-color: var(--rule-strong); }
+  .btn-ghost:hover { background: var(--ink-2); border-color: rgba(255, 255, 255, .22); filter: none; }
+  .btn-sm { height: 26px; padding: 0 10px; border-radius: 5px; font-size: 12px; }
+  .btn-danger { background: transparent; color: var(--brick); border-color: rgba(208, 122, 110, .38); }
+  .btn-danger:hover { background: var(--brick-dim); border-color: var(--brick); filter: none; }
+  .result {
+    position: relative; padding: 9px 9px 9px 11px; margin-bottom: 2px;
+    border-radius: 7px; transition: background .12s;
+  }
+  .result:hover { background: rgba(255, 255, 255, .035); }
+  .result.active { background: var(--amber-dim); }
+  .result.active::before {
+    content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 2px;
+    border-radius: 1px; background: var(--amber);
+  }
   .result-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-  .result-title-wrap { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 50%; }
-  .badge-active { display: inline-block; flex-shrink: 0; padding: 1px 7px; border-radius: 999px; background: #a6e3a1; color: #1e1e2e; font-size: 10px; font-weight: 600; vertical-align: 1px; }
-  .btn-active { background: rgba(166,227,161,.18) !important; color: #a6e3a1 !important; border: 1px solid #a6e3a1 !important; opacity: 1 !important; cursor: default; }
-  .toast { position: fixed; left: 50%; bottom: 96px; transform: translate(-50%, 8px); z-index: 2147483001; max-width: 380px; padding: 9px 14px; border-radius: 8px; background: rgba(166,227,161,.97); color: #1e1e2e; font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; box-shadow: 0 8px 24px rgba(0,0,0,.45); opacity: 0; transition: opacity .16s ease, transform .16s ease; pointer-events: none; word-break: break-all; }
+  .result-title-wrap { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 55%; }
+  .result-title {
+    min-width: 0; font-size: 12.5px; font-weight: 500; color: var(--text-1);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .result.active .result-title { color: var(--amber); }
+  .result-meta {
+    margin-top: 3px; font-size: 11px; color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .result-actions { display: flex; gap: 4px; margin-left: auto; flex-shrink: 0; }
+  .badge-active {
+    flex-shrink: 0; display: inline-block; padding: 0 6px; border-radius: 3px;
+    border: 1px solid var(--amber-line); color: var(--amber);
+    font-size: 10px; font-weight: 500; line-height: 1.6;
+  }
+  .btn.btn-active {
+    background: transparent; color: var(--sage); border-color: rgba(141, 175, 131, .45);
+    opacity: 1; cursor: default; filter: none;
+  }
+  .empty {
+    padding: 14px 12px; text-align: center; font-size: 12px; color: var(--text-3);
+    background: transparent; border: 1px dashed var(--rule-strong); border-radius: 8px;
+  }
+  /* 紧跟在空态下面的补充提示不再套一层虚线框，避免两个框叠在一起。 */
+  .empty + .empty { padding: 0 4px; border: none; border-radius: 0; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 8px; border-radius: 4px; border: 1px solid transparent;
+    font-size: 11px; line-height: 1.5;
+  }
+  .chip-success { color: var(--sage); background: var(--sage-dim); border-color: rgba(141, 175, 131, .2); }
+  .chip-error { color: var(--brick); background: var(--brick-dim); border-color: rgba(208, 122, 110, .24); }
+  .chip-busy { color: var(--text-2); background: rgba(255, 255, 255, .05); border-color: var(--rule); }
+  .toast {
+    position: fixed; left: 50%; bottom: 96px; transform: translate(-50%, 8px); z-index: 2147483001;
+    max-width: 380px; padding: 10px 14px; border-radius: 8px;
+    background: #20232a; color: var(--text-1);
+    border: 1px solid var(--rule-strong); border-left: 3px solid var(--sage);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+    font: 13px/1.5 var(--font);
+    opacity: 0; transition: opacity .16s ease, transform .16s ease;
+    pointer-events: none; word-break: break-all;
+  }
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
-  .toast.warn { background: rgba(249,226,175,.97); }
-  .result-title { min-width: 0; font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .result-meta { font-size: 11px; color: #a6adc8; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .result-actions { display: flex; gap: 6px; margin-left: auto; flex-shrink: 0; }
-  .empty { padding: 14px 10px; text-align: center; font-size: 12px; color: #6c7086; background: #181825; border-radius: 6px; }
-  .chip { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10px; margin-right: 4px; }
-  .chip-success { background: rgba(166,227,161,.16); color: #a6e3a1; }
-  .chip-error { background: rgba(243,139,168,.16); color: #f38ba8; }
-  .chip-busy { background: rgba(137,180,250,.16); color: #89b4fa; }
-  .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.72); display: flex; align-items: center; justify-content: center; padding: 24px; }
-  .modal { display: flex; flex-direction: column; width: 640px; max-width: 92vw; max-height: 78vh; background: #1e1e2e; border: 1px solid #45475a; border-radius: 10px; overflow: hidden; }
-  .modal-header { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: #181825; border-bottom: 1px solid #313244; }
-  .modal-title { flex: 1; font-size: 13px; font-weight: 600; word-break: break-all; }
-  .modal-body { flex: 1; overflow-y: auto; padding: 12px 14px; }
-  .confirm-modal { width: 420px; }
-  .confirm-text { padding: 18px 16px 8px; color: #cdd6f4; font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
-  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px 16px; }
-  .preview-line { padding: 3px 0; border-bottom: 1px solid #313244; font-size: 12px; line-height: 1.6; color: #cdd6f4; }
+  .toast.warn { border-left-color: var(--amber); }
+  .modal-overlay {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    padding: 24px; background: rgba(8, 9, 11, .72);
+  }
+  .modal {
+    display: flex; flex-direction: column; width: 640px; max-width: 92vw; max-height: 78vh;
+    background: var(--ink-0); color: var(--text-1);
+    border: 1px solid var(--rule-strong); border-radius: 12px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, .55); overflow: hidden;
+    font: 13px/1.55 var(--font);
+    -webkit-font-smoothing: antialiased;
+  }
+  .modal-header { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--rule); }
+  .modal-title { flex: 1; font-size: 13px; font-weight: 600; color: var(--text-1); word-break: break-all; }
+  .modal-body {
+    flex: 1; overflow-y: auto; padding: 12px 14px;
+    scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .16) transparent;
+  }
+  .confirm-modal { width: 400px; }
+  .confirm-text { padding: 18px 16px 8px; color: var(--text-1); font-size: 13px; line-height: 1.75; white-space: pre-wrap; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px 14px; }
+  .preview-line { padding: 4px 0; border-bottom: 1px solid var(--rule); font-size: 12px; line-height: 1.65; color: var(--text-1); }
   .preview-line:last-child { border-bottom: none; }
   .preview-line:empty { border-bottom: none; padding: 0; height: 8px; }
-  .preview-time { color: #89b4fa; font-variant-numeric: tabular-nums; }
-  .preview-text { color: #cdd6f4; }
+  .preview-time { color: var(--text-3); font-variant-numeric: tabular-nums; }
+  .preview-text { color: var(--text-1); }
   @media (max-width: 520px) {
+    .tabs { gap: 16px; }
     .result-head { flex-wrap: wrap; }
     .result-title-wrap { max-width: 100%; flex: 1 1 100%; }
     .result-actions { margin-left: 0; flex-wrap: wrap; }
@@ -162,6 +329,8 @@ export class SubtitlePanel {
 
   private visible = false;
   private activeTab: PanelTab = "subs";
+  /** 在线结果来源筛选："all" 或某个 provider id。新搜索开始时重置为全部。 */
+  private sourceFilter = "all";
 
   private identity: VideoIdentity | null = null;
   private progress: SearchProgress | null = null;
@@ -257,8 +426,17 @@ export class SubtitlePanel {
   }
 
   setProgress(progress: SearchProgress | null): void {
+    // 清空进度（切换视频）或新一轮搜索开始时回到「全部」，避免沿用上一次的来源筛选。
+    if (progress === null || (!progress.done && (this.progress === null || this.progress.done))) {
+      this.sourceFilter = "all";
+    }
     this.progress = progress;
     this.requestRender(["subs"]);
+  }
+
+  /** 供应用层在发起新搜索时调用，保证来源筛选回到「全部」。 */
+  resetSourceFilter(): void {
+    this.sourceFilter = "all";
   }
 
   setCurrentSubtitle(title: string | null, subtitleId: string | null = null): void {
@@ -732,6 +910,8 @@ export class SubtitlePanel {
   }
 
   private setActiveTab(tab: PanelTab): void {
+    // 顶层 Tab 切换回到内容顶部；同 Tab 内的重绘（如切换来源）保持当前位置。
+    if (this.activeTab !== tab && this.bodyEl) this.bodyEl.scrollTop = 0;
     this.activeTab = tab;
     for (const [id, el] of this.tabEls) {
       const active = id === tab;
@@ -786,6 +966,11 @@ export class SubtitlePanel {
 
   private renderBody(): void {
     if (!this.bodyEl) return;
+    // replaceChildren 会重置滚动条和焦点：先记录，渲染后恢复，
+    // 否则搜索结果逐条返回或切换来源 Tab 时列表会跳回顶部、键盘焦点丢失。
+    const prevScrollTop = this.bodyEl.scrollTop;
+    const focusedSourceTab =
+        (this.root?.activeElement as HTMLElement | null)?.getAttribute?.("data-source-tab") ?? null;
     this.bodyEl.replaceChildren();
 
     switch (this.activeTab) {
@@ -801,6 +986,16 @@ export class SubtitlePanel {
       case "cache":
         this.bodyEl.appendChild(this.renderCacheTab());
         break;
+    }
+
+    if (prevScrollTop > 0) {
+      const maxScroll = Math.max(0, this.bodyEl.scrollHeight - this.bodyEl.clientHeight);
+      this.bodyEl.scrollTop = Math.min(prevScrollTop, maxScroll);
+    }
+    if (focusedSourceTab) {
+      this.bodyEl
+          .querySelector<HTMLElement>(`[data-source-tab="${focusedSourceTab}"]`)
+          ?.focus({preventScroll: true});
     }
 
     // 内容高度变化会影响上弹位置，重算一次锚点，避免面板超出视口。
@@ -911,14 +1106,26 @@ export class SubtitlePanel {
   private renderOnlineResults(): HTMLElement | null {
     if (!this.progress) return null;
 
+    const progress = this.progress;
+    const states = Object.values(progress.providerStates);
+    const onlineProviders = providerManager.getOnlineProviders();
+    const filter = this.sourceFilter;
+    const visibleResults =
+        filter === "all"
+            ? progress.results
+            : progress.results.filter((result) => result.providerId === filter);
+
     const section = div("section");
     const title = div("section-title");
     title.appendChild(document.createTextNode(
-      this.progress.done ? `在线结果（${this.progress.results.length}）` : "在线搜索结果…",
+      progress.done
+        ? `在线结果（${progress.results.length}）`
+        : "在线搜索结果…",
     ));
     section.appendChild(title);
 
-    const states = Object.values(this.progress.providerStates);
+    section.appendChild(this.renderSourceTabs(onlineProviders, states));
+
     const stateRow = div("row");
     stateRow.style.flexWrap = "wrap";
     stateRow.style.gap = "4px";
@@ -927,24 +1134,12 @@ export class SubtitlePanel {
     }
     if (stateRow.childElementCount > 0) section.appendChild(stateRow);
 
-    const allFailed =
-      this.progress.done &&
-      states.length > 0 &&
-      states.every((s) => s.status === "error" || s.status === "timeout");
-    // 全部失败且都是「环境发不出请求」时，普通用户看到的「搜索失败」没有可操作性。
-    const networkUnavailable =
-        allFailed && states.every((s) => s.errorCode === "NETWORK_UNAVAILABLE");
-
-    if (this.progress.results.length === 0) {
-      const message = !this.progress.done
-        ? "正在搜索，请稍候…"
-        : allFailed
-          ? "所有字幕来源都搜索失败"
-          : "没有搜索到字幕";
-      const empty = div("empty", message);
+    if (visibleResults.length === 0) {
+      const emptyInfo = this.describeEmptyOnlineResults(filter, progress);
+      const empty = div("empty", emptyInfo.message);
       empty.style.marginTop = "8px";
       section.appendChild(empty);
-      if (networkUnavailable) {
+      if (emptyInfo.showNetworkHint) {
         const hint = div(
             "empty",
             "当前环境无法发起跨域请求（缺少 GM_xmlhttpRequest），通常是开发模式加载器导致。请安装构建产物 dist/115-subtitle-assistant.user.js 后重试。",
@@ -957,7 +1152,7 @@ export class SubtitlePanel {
       return section;
     }
 
-    for (const result of this.progress.results) {
+    for (const result of visibleResults) {
       const meta = [
         providerManager.get(result.providerId)?.name ?? result.providerId,
         result.format.toUpperCase(),
@@ -980,6 +1175,97 @@ export class SubtitlePanel {
     }
 
     return section;
+  }
+
+  /**
+   * 来源 Tab 行：「全部」+ 每个在线来源，标签带数量，如 `迅雷(10)`。
+   * 尚未返回的来源在搜索中显示 `…`；结果数为 0 时照常显示 `(0)`。
+   */
+  private renderSourceTabs(
+      onlineProviders: ReturnType<typeof providerManager.getOnlineProviders>,
+      states: ProviderState[],
+  ): HTMLElement {
+    const progress = this.progress;
+    const tabsEl = div("source-tabs");
+    tabsEl.setAttribute("role", "group");
+    tabsEl.setAttribute("aria-label", "字幕来源");
+
+    const countByProvider = new Map<string, number>();
+    for (const result of progress?.results ?? []) {
+      countByProvider.set(result.providerId, (countByProvider.get(result.providerId) ?? 0) + 1);
+    }
+    const stateById = new Map(states.map((state) => [state.providerId, state]));
+    const isPending = (providerId: string): boolean => {
+      const state = stateById.get(providerId);
+      if (state) return state.status === "pending" || state.status === "searching";
+      return !progress?.done;
+    };
+
+    const entries: Array<{id: string; label: string; countText: string}> = [
+      {id: "all", label: "全部", countText: String(progress?.results.length ?? 0)},
+      ...onlineProviders.map((provider) => ({
+        id: provider.id,
+        label: provider.shortName ?? provider.name,
+        countText: isPending(provider.id)
+            ? "…"
+            : String(countByProvider.get(provider.id) ?? 0),
+      })),
+    ];
+
+    for (const entry of entries) {
+      const active = this.sourceFilter === entry.id;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = active ? "source-tab active" : "source-tab";
+      button.dataset.sourceTab = entry.id;
+      button.setAttribute("aria-pressed", String(active));
+      button.appendChild(document.createTextNode(entry.label));
+      const count = document.createElement("span");
+      count.className = "source-count";
+      count.textContent = `(${entry.countText})`;
+      button.appendChild(count);
+      button.addEventListener("click", () => {
+        if (this.sourceFilter === entry.id) return;
+        this.sourceFilter = entry.id;
+        this.requestRender(["subs"]);
+      });
+      tabsEl.appendChild(button);
+    }
+
+    return tabsEl;
+  }
+
+  /** 在线结果为空时的提示：区分「搜索中 / 当前来源失败 / 当前来源无结果 / 全部失败」。 */
+  private describeEmptyOnlineResults(
+      filter: string,
+      progress: SearchProgress,
+  ): {message: string; showNetworkHint: boolean} {
+    const states = Object.values(progress.providerStates);
+    if (!progress.done) return {message: "正在搜索，请稍候…", showNetworkHint: false};
+
+    if (filter !== "all") {
+      const provider = providerManager.get(filter);
+      const name = provider?.shortName ?? provider?.name ?? filter;
+      const state = progress.providerStates[filter];
+      if (!state) return {message: `${name} 未参与本次搜索`, showNetworkHint: false};
+      if (state.status === "error" || state.status === "timeout") {
+        const reason = state.errorMessage ? `：${state.errorMessage}` : "";
+        return {
+          message: `${name} 搜索失败${reason}`,
+          showNetworkHint: state.errorCode === "NETWORK_UNAVAILABLE",
+        };
+      }
+      return {message: `${name} 没有搜索到字幕`, showNetworkHint: false};
+    }
+
+    const allFailed =
+        states.length > 0 && states.every((s) => s.status === "error" || s.status === "timeout");
+    const networkUnavailable =
+        allFailed && states.every((s) => s.errorCode === "NETWORK_UNAVAILABLE");
+    return {
+      message: allFailed ? "所有字幕来源都搜索失败" : "没有搜索到字幕",
+      showNetworkHint: networkUnavailable,
+    };
   }
 
   private renderCachedList(): HTMLElement | null {
@@ -1177,7 +1463,7 @@ export class SubtitlePanel {
     checkRow.appendChild(
         btn("btn btn-ghost btn-sm", "检测来源", () => this.callbacks.onCheckProviders()),
     );
-    const checkHint = div("value", "检查迅雷字幕 / SubtitleCat 是否可访问");
+    const checkHint = div("value", "检查各字幕来源是否可访问");
     checkHint.style.minWidth = "0";
     checkHint.style.flex = "1";
     checkHint.style.textAlign = "left";
@@ -1417,12 +1703,7 @@ export class SubtitlePanel {
     input.type = "color";
     input.value = value;
     input.setAttribute("aria-label", label);
-    input.style.width = "44px";
-    input.style.height = "26px";
-    input.style.padding = "0";
-    input.style.border = "1px solid #45475a";
-    input.style.borderRadius = "6px";
-    input.style.background = "#313244";
+    input.className = "color-input";
     input.addEventListener("change", () => this.callbacks.onStyleChange(toPatch(input.value)));
 
     const text = div("value", value.toUpperCase());
@@ -1476,7 +1757,8 @@ export class SubtitlePanel {
     const actions = div("result-actions");
     for (const action of opts.actions) {
       const classes = ["btn", "btn-sm"];
-      if (action.primary) classes.push("btn-ghost");
+      // 主操作（使用/载入）用实心强调色，其余用描边按钮，形成清晰的主次层级。
+      if (!action.primary) classes.push("btn-ghost");
       if (action.danger) classes.push("btn-danger");
       // 当前字幕的「使用」按钮改成不可点的「已使用」，
       // 避免用户重复点击后仍不确定到底有没有生效。

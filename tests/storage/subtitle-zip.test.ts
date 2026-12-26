@@ -89,4 +89,14 @@ describe("buildSubtitleZip", () => {
         const entries = await readZipEntries(raw);
         expect(new TextDecoder().decode(entries[0].data)).toBe(text);
     });
+
+    it("超过条目数或解压体积上限时拒绝读取", async () => {
+        const blob = await buildSubtitleZip([
+            makeRecord({title: "a.srt", rawBlob: new Blob(["a"])}),
+            makeRecord({title: "b.srt", rawBlob: new Blob(["b"])}),
+        ]);
+        const raw = await blob.arrayBuffer();
+        await expect(readZipEntries(raw, {maxEntries: 1})).rejects.toThrow(/条目数/);
+        await expect(readZipEntries(raw, {maxTotalBytes: 1})).rejects.toThrow(/体积/);
+    });
 });

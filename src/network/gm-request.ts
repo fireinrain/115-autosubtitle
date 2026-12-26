@@ -69,7 +69,7 @@ export class GmRequestClient {
 
         // 开发模式（vite-plugin-monkey 的 dev 加载器）把脚本注入页面上下文，
         // 此时没有 GM_xmlhttpRequest，所有跨域请求都会在调用处直接抛 ReferenceError。
-        // 两个 Provider 的目标站点都不返回 CORS 头，fetch 兜底不可行，只能明确报错。
+        // 各字幕来源站点都不返回 CORS 头，fetch 兜底不可行，只能明确报错。
         if (typeof GM_xmlhttpRequest !== "function") {
             return Promise.reject(
                 new SubtitleError(

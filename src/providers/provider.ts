@@ -40,6 +40,8 @@ export interface SubtitleDownload {
 export interface SubtitleProvider {
   readonly id: string;
   readonly name: string;
+    /** 来源 Tab 等紧凑位置使用的短名称；缺省时退回 name。 */
+    readonly shortName?: string;
   readonly enabledByDefault: boolean;
   search(query: SubtitleSearchQuery): Promise<SubtitleSearchResult[]>;
   download(result: SubtitleSearchResult, signal?: AbortSignal): Promise<SubtitleDownload>;

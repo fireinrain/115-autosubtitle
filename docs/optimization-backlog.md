@@ -9,7 +9,8 @@
 ## 1. 当前已实现
 
 - 旧播放页 `115vod.com` 与新播放页 `115.com/players/video/*`，CC 入口与 Shadow DOM overlay。
-- 番号识别、手动番号持久化、迅雷 / SubtitleCat 并行搜索、评分排序去重、匹配原因提示。
+- 番号识别、手动番号持久化、迅雷 / SubtitleCat / AVSub 并行搜索、评分排序去重、匹配原因提示。
+- 在线结果来源 Tab（全部 / 迅雷 / SubtitleCat / AVSub，带各来源数量），默认全部，点击过滤。
 - SRT / VTT 解析；ASS/SSA 默认转换为只含时间轴和纯文本的 VTT，完整渲染不在当前范围。
 - 时间轴同步、样式与偏移、字幕拖动定位、预览、单文件下载、缓存 ZIP 导出。
 - IndexedDB 缓存、跨视频隔离、同番号自动替换、手动去重、按天/容量清理。

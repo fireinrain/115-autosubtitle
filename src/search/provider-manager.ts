@@ -2,6 +2,7 @@ import type {SubtitleProvider, SubtitleSearchResult} from "../providers/provider
 import { localFileProvider } from "../providers/local-provider";
 import { xunleiProvider } from "../providers/xunlei-provider";
 import { subtitleCatProvider } from "../providers/subtitlecat-provider";
+import { avSubProvider } from "../providers/avsub-provider";
 import type { GlobalSettings } from "../settings/settings-service";
 import type {SubtitleErrorCode} from "../utils/errors";
 
@@ -29,6 +30,12 @@ export class ProviderManager {
     this.register(localFileProvider);
     this.register(xunleiProvider);
     this.register(subtitleCatProvider);
+    this.register(avSubProvider);
+  }
+
+  /** 在线字幕来源（排除本地文件），顺序即来源 Tab 的展示顺序。 */
+  getOnlineProviders(): SubtitleProvider[] {
+    return this.getAll().filter((p) => p.id !== "local");
   }
 
   register(provider: SubtitleProvider): void {

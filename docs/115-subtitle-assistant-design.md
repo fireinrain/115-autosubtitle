@@ -2077,7 +2077,9 @@ AI 应按以下顺序执行，不得直接跳到在线字幕网站爬取：
 ## D.1 已实现能力
 
 - 旧播放页 `115vod.com` 与新播放页 `115.com/players/video/*` 的播放器发现、CC 入口和 overlay。
-- 番号自动识别、手动番号修正持久化、迅雷/SubtitleCat 搜索、评分排序与去重。
+- 番号自动识别、手动番号修正持久化、迅雷/SubtitleCat/AVSub（avsubtitles.com）搜索、评分排序与去重。
+- 在线结果按来源分 Tab（全部 / 迅雷 / SubtitleCat / AVSub），Tab 显示各来源结果数量，默认「全部」，点击只看该来源；新搜索开始时重置为「全部」。
+- AVSub 下载流程：详情页取 subid/revid → `download_page.php` 建立会话 → `download_sub.php` 取 ZIP → 读取中央目录解压并提取字幕；ZIP 读取带条目数/解压体积上限。
 - 在线结果匹配原因悬停提示；搜索/下载在切换视频时自动取消；下载重定向最终域名校验。
 - SRT/VTT 解析、ASS/SSA 自动转换为 VTT（只保留时间轴与纯文本）、时间轴同步、样式与偏移、字幕预览和单文件下载。
 - IndexedDB 缓存、跨视频隔离、选中恢复、同番号自动替换、手动去重、ZIP 导出。

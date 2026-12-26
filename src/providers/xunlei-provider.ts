@@ -38,6 +38,7 @@ interface XunleiResponse {
 export class XunleiProvider implements SubtitleProvider {
   readonly id = "xunlei";
   readonly name = "迅雷字幕";
+  readonly shortName = "迅雷";
   readonly enabledByDefault = true;
 
   async search(query: SubtitleSearchQuery): Promise<SubtitleSearchResult[]> {

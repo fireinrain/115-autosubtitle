@@ -33,9 +33,21 @@ export class ProviderManager {
     this.register(avSubProvider);
   }
 
-  /** 在线字幕来源（排除本地文件），顺序即来源 Tab 的展示顺序。 */
+  /** 在线字幕来源（排除本地文件），顺序即来源 Tab 与设置开关的展示顺序。 */
   getOnlineProviders(): SubtitleProvider[] {
     return this.getAll().filter((p) => p.id !== "local");
+  }
+
+  /** 用户没有显式设置过时回退到 Provider 的 enabledByDefault（当前三个来源默认开启）。 */
+  isEnabled(provider: SubtitleProvider, settings: GlobalSettings | null): boolean {
+    if (!settings) return provider.enabledByDefault;
+    const ps = settings.providers[provider.id];
+    return ps ? ps.enabled : provider.enabledByDefault;
+  }
+
+  /** 当前设置下启用的在线来源；搜索只请求这些来源，结果区也只展示它们。 */
+  getEnabledOnline(settings: GlobalSettings | null): SubtitleProvider[] {
+    return this.getOnlineProviders().filter((p) => this.isEnabled(p, settings));
   }
 
   register(provider: SubtitleProvider): void {
@@ -51,11 +63,7 @@ export class ProviderManager {
   }
 
   getEnabled(settings: GlobalSettings): SubtitleProvider[] {
-    return this.getAll().filter((p) => {
-      const ps = settings.providers[p.id];
-      if (ps) return ps.enabled;
-      return p.enabledByDefault;
-    });
+    return this.getAll().filter((p) => this.isEnabled(p, settings));
   }
 }
 

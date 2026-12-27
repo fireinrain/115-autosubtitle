@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         115 AutoSubtitle
 // @namespace    https://greasyfork.org/zh-CN/scripts/603548
-// @version      0.3.4
+// @version      0.3.5
 // @author       fireinrain
 // @description  115 网盘 / 115 视频播放器字幕助手。支持按番号 / 文件名自动搜索在线字幕，自建字幕叠加层显示，本地 IndexedDB 缓存，多字幕源（迅雷字幕、SubtitleCat、AVSub）并行搜索，结果按来源分 Tab 查看。
 // @license      MIT License
@@ -2277,6 +2277,14 @@
 		getOnlineProviders() {
 			return this.getAll().filter((p) => p.id !== "local");
 		}
+		isEnabled(provider, settings) {
+			if (!settings) return provider.enabledByDefault;
+			const ps = settings.providers[provider.id];
+			return ps ? ps.enabled : provider.enabledByDefault;
+		}
+		getEnabledOnline(settings) {
+			return this.getOnlineProviders().filter((p) => this.isEnabled(p, settings));
+		}
 		register(provider) {
 			this.providers.set(provider.id, provider);
 		}
@@ -2287,11 +2295,7 @@
 			return Array.from(this.providers.values());
 		}
 		getEnabled(settings) {
-			return this.getAll().filter((p) => {
-				const ps = settings.providers[p.id];
-				if (ps) return ps.enabled;
-				return p.enabledByDefault;
-			});
+			return this.getAll().filter((p) => this.isEnabled(p, settings));
 		}
 	};
 	var providerManager = new ProviderManager();
@@ -2792,6 +2796,10 @@
 		}
 		setSettings(settings, updateView = true) {
 			this.settings = settings;
+			if (this.sourceFilter !== "all") {
+				const provider = providerManager.get(this.sourceFilter);
+				if (provider && !providerManager.isEnabled(provider, settings)) this.sourceFilter = "all";
+			}
 			if (updateView) this.requestRender([
 				"subs",
 				"style",
@@ -3306,14 +3314,20 @@
 			if (!this.progress) return null;
 			const progress = this.progress;
 			const states = Object.values(progress.providerStates);
-			const onlineProviders = providerManager.getOnlineProviders();
+			const onlineProviders = providerManager.getEnabledOnline(this.settings);
+			const enabledIds = new Set(onlineProviders.map((provider) => provider.id));
+			const results = progress.results.filter((result) => {
+				const provider = providerManager.get(result.providerId);
+				if (!provider || provider.id === "local") return true;
+				return enabledIds.has(provider.id);
+			});
 			const filter = this.sourceFilter;
-			const visibleResults = filter === "all" ? progress.results : progress.results.filter((result) => result.providerId === filter);
+			const visibleResults = filter === "all" ? results : results.filter((result) => result.providerId === filter);
 			const section = div("section");
 			const title = div("section-title");
-			title.appendChild(document.createTextNode(progress.done ? `在线结果（${progress.results.length}）` : "在线搜索结果…"));
+			title.appendChild(document.createTextNode(progress.done ? `在线结果（${results.length}）` : "在线搜索结果…"));
 			section.appendChild(title);
-			section.appendChild(this.renderSourceTabs(onlineProviders, states));
+			section.appendChild(this.renderSourceTabs(onlineProviders, results, states));
 			const stateRow = div("row");
 			stateRow.style.flexWrap = "wrap";
 			stateRow.style.gap = "4px";
@@ -3363,13 +3377,13 @@
 			}
 			return section;
 		}
-		renderSourceTabs(onlineProviders, states) {
+		renderSourceTabs(onlineProviders, results, states) {
 			const progress = this.progress;
 			const tabsEl = div("source-tabs");
 			tabsEl.setAttribute("role", "group");
 			tabsEl.setAttribute("aria-label", "字幕来源");
 			const countByProvider = new Map();
-			for (const result of progress?.results ?? []) countByProvider.set(result.providerId, (countByProvider.get(result.providerId) ?? 0) + 1);
+			for (const result of results) countByProvider.set(result.providerId, (countByProvider.get(result.providerId) ?? 0) + 1);
 			const stateById = new Map(states.map((state) => [state.providerId, state]));
 			const isPending = (providerId) => {
 				const state = stateById.get(providerId);
@@ -3379,7 +3393,7 @@
 			const entries = [{
 				id: "all",
 				label: "全部",
-				countText: String(progress?.results.length ?? 0)
+				countText: String(results.length)
 			}, ...onlineProviders.map((provider) => ({
 				id: provider.id,
 				label: provider.shortName ?? provider.name,
@@ -3429,6 +3443,10 @@
 					showNetworkHint: false
 				};
 			}
+			if (providerManager.getEnabledOnline(this.settings).length === 0) return {
+				message: "未开启任何字幕来源，请在「同步」页的字幕来源中开启",
+				showNetworkHint: false
+			};
 			const allFailed = states.length > 0 && states.every((s) => s.status === "error" || s.status === "timeout");
 			const networkUnavailable = allFailed && states.every((s) => s.errorCode === "NETWORK_UNAVAILABLE");
 			return {
@@ -3593,6 +3611,25 @@
 			pane.appendChild(section);
 			const providerSection = div("section");
 			providerSection.appendChild(div("section-title", "字幕来源"));
+			for (const provider of providerManager.getOnlineProviders()) {
+				const enabled = providerManager.isEnabled(provider, this.settings);
+				const providerRow = div("row");
+				const providerLabel = div("field-label", provider.name);
+				providerLabel.style.minWidth = "86px";
+				providerRow.appendChild(providerLabel);
+				let toggleEnabled = enabled;
+				const toggle = btn("btn btn-ghost btn-sm", enabled ? "已开启" : "已关闭", () => {
+					toggleEnabled = !toggleEnabled;
+					toggle.textContent = toggleEnabled ? "已开启" : "已关闭";
+					toggle.setAttribute("aria-pressed", String(toggleEnabled));
+					this.callbacks.onProviderToggle(provider.id, toggleEnabled);
+				});
+				toggle.setAttribute("aria-pressed", String(enabled));
+				toggle.setAttribute("aria-label", `${provider.name} 字幕源`);
+				providerRow.appendChild(toggle);
+				providerSection.appendChild(providerRow);
+			}
+			providerSection.appendChild(div("info", "只并发请求并展示已开启的来源；关闭的来源不会出现在结果来源 Tab 中。"));
 			const checkRow = div("row");
 			checkRow.appendChild(btn("btn btn-ghost btn-sm", "检测来源", () => this.callbacks.onCheckProviders()));
 			const checkHint = div("value", "检查各字幕来源是否可访问");
@@ -5291,9 +5328,9 @@
 	function buildAutoSearchCacheKey(input) {
 		const code = normalizeCode(input.code);
 		if (!code) return "";
-		if (input.duration !== void 0 && isFiniteNumber(input.duration) && input.duration > 0) return `${code}|dur:${Math.floor(input.duration / 60)}`;
-		const fileName = normalizeFileName(input.fileName);
-		return fileName ? `${code}|name:${fileName}` : `${code}|name:unknown`;
+		const base = input.duration !== void 0 && isFiniteNumber(input.duration) && input.duration > 0 ? `${code}|dur:${Math.floor(input.duration / 60)}` : `${code}|name:${normalizeFileName(input.fileName) || "unknown"}`;
+		if (!input.providerIds) return base;
+		return `${base}|providers:${[...new Set(input.providerIds.map((id) => id.trim().toLowerCase()).filter(Boolean))].sort().join(",")}`;
 	}
 	function emptyPayload() {
 		return {
@@ -5428,7 +5465,8 @@
 			onClearRemoteSync: () => void handleClearRemoteSync(),
 			onPositioningChange: (enabled) => handlePositioningChange(enabled),
 			onCheckProviders: () => void handleCheckProviders(),
-			onBackfillSources: () => void handleBackfillSources()
+			onBackfillSources: () => void handleBackfillSources(),
+			onProviderToggle: (providerId, enabled) => void handleProviderToggle(providerId, enabled)
 		});
 		let lastAutoSearchKey = "";
 		let autoSearchGeneration = 0;
@@ -5723,6 +5761,9 @@
 				logger.error("导入字幕失败", e);
 			}
 		}
+		function enabledOnlineProviderIds() {
+			return providerManager.getEnabledOnline(currentSettings).map((provider) => provider.id).sort();
+		}
 		async function handleSearch(code, origin = controller.getCurrentIdentity(), options = {}) {
 			if (!code) {
 				showWarning("请输入番号");
@@ -5733,6 +5774,7 @@
 			activeSearchAbort = abort;
 			const requestId = ++searchRequestId;
 			panel.resetSourceFilter();
+			const providerIds = enabledOnlineProviderIds();
 			const identity = origin;
 			const originEpoch = searchEpoch;
 			const originToken = identityToken(identity);
@@ -5765,7 +5807,8 @@
 						const key = buildAutoSearchCacheKey({
 							code,
 							duration: identity?.duration,
-							fileName: identity?.originalFileName
+							fileName: identity?.originalFileName,
+							providerIds
 						});
 						const hasFailure = Object.values(latest.providerStates).some((state) => state.status === "error" || state.status === "timeout");
 						if (key && !hasFailure) autoSearchCache.write(key, results);
@@ -5779,6 +5822,7 @@
 		}
 		async function handleAutoSearch() {
 			if (!currentSettings.autoSearch) return;
+			if (enabledOnlineProviderIds().length === 0) return;
 			const generation = ++autoSearchGeneration;
 			const epoch = searchEpoch;
 			await new Promise((resolve) => window.setTimeout(resolve, 700));
@@ -5804,7 +5848,8 @@
 			const cacheKey = buildAutoSearchCacheKey({
 				code,
 				duration: currentIdentity.duration,
-				fileName: currentIdentity.originalFileName
+				fileName: currentIdentity.originalFileName,
+				providerIds: enabledOnlineProviderIds()
 			});
 			const cachedResults = autoSearchCache.read(cacheKey);
 			if (cachedResults) {
@@ -6152,6 +6197,14 @@
 				enabled
 			} });
 			panel.setSettings(currentSettings, false);
+		}
+		async function handleProviderToggle(providerId, enabled) {
+			currentSettings = await settingsService.update({ providers: {
+				...currentSettings.providers,
+				[providerId]: { enabled }
+			} });
+			panel.setSettings(currentSettings, false);
+			logger.debug(`字幕来源 ${providerId} 已${enabled ? "开启" : "关闭"}`);
 		}
 		async function handleSelectCachedSubtitle(record) {
 			try {

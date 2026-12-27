@@ -27,6 +27,7 @@ function makeCallbacks(): PanelCallbacks {
         onPositioningChange: vi.fn(),
         onCheckProviders: vi.fn(),
         onBackfillSources: vi.fn(),
+        onProviderToggle: vi.fn(),
     };
 }
 
@@ -346,5 +347,113 @@ describe("SubtitlePanel 在线结果来源 Tab", () => {
         const allTab = sourceTabs(root).find((tab) => tab.dataset.sourceTab === "all");
         expect(allTab?.getAttribute("aria-pressed")).toBe("true");
         expect(allTab?.classList.contains("active")).toBe(true);
+    });
+});
+
+describe("SubtitlePanel 字幕来源开关", () => {
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+    function providerToggle(root: ShadowRoot, providerId: string): HTMLButtonElement | undefined {
+        const providerName = {xunlei: "迅雷字幕", subtitlecat: "SubtitleCat", avsub: "AVSub"}[providerId];
+        return [...root.querySelectorAll<HTMLButtonElement>(".btn")]
+            .find((button) => button.getAttribute("aria-label") === `${providerName} 字幕源`);
+    }
+
+    it("同步页展示三个来源开关，默认全部开启，点击后回调切换状态", async () => {
+        const {root, callbacks} = await mountPanel();
+        const syncTab = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+            .find((tab) => tab.textContent === "同步");
+        syncTab?.click();
+        await flush();
+
+        for (const id of ["xunlei", "subtitlecat", "avsub"]) {
+            const toggle = providerToggle(root, id);
+            expect(toggle?.textContent).toBe("已开启");
+            expect(toggle?.getAttribute("aria-pressed")).toBe("true");
+        }
+
+        providerToggle(root, "avsub")?.click();
+        expect(callbacks.onProviderToggle).toHaveBeenCalledWith("avsub", false);
+        expect(providerToggle(root, "avsub")?.textContent).toBe("已关闭");
+        expect(providerToggle(root, "avsub")?.getAttribute("aria-pressed")).toBe("false");
+
+        providerToggle(root, "avsub")?.click();
+        expect(callbacks.onProviderToggle).toHaveBeenLastCalledWith("avsub", true);
+        expect(providerToggle(root, "avsub")?.textContent).toBe("已开启");
+    });
+
+    it("关闭的来源不出现在来源 Tab 中，其旧结果也不展示", async () => {
+        const {panel, root} = await mountPanel();
+        panel.setSettings({...DEFAULT_SETTINGS, providers: {avsub: {enabled: false}}});
+        await flush();
+        panel.setProgress({
+            providerStates: {
+                xunlei: {providerId: "xunlei", status: "success", resultCount: 1},
+                avsub: {providerId: "avsub", status: "success", resultCount: 1},
+            },
+            results: [
+                {providerId: "xunlei", sourceId: "x-1", title: "迅雷字幕A", format: "srt" as const},
+                {providerId: "avsub", sourceId: "a-1", title: "AVSub字幕B", format: "srt" as const},
+            ],
+            done: true,
+        });
+        await flush();
+
+        const tabs = [...root.querySelectorAll<HTMLButtonElement>(".source-tab")];
+        expect(tabs.map((tab) => tab.textContent)).toEqual(["全部(1)", "迅雷(1)", "SubtitleCat(0)"]);
+        expect(root.textContent).toContain("迅雷字幕A");
+        expect(root.textContent).not.toContain("AVSub字幕B");
+    });
+
+    it("关闭全部来源时提示到同步页开启，且不显示来源 Tab 以外的来源项", async () => {
+        const {panel, root} = await mountPanel();
+        panel.setSettings({
+            ...DEFAULT_SETTINGS,
+            providers: {
+                xunlei: {enabled: false},
+                subtitlecat: {enabled: false},
+                avsub: {enabled: false},
+            },
+        });
+        await flush();
+        panel.setProgress({providerStates: {}, results: [], done: true});
+        await flush();
+
+        const tabs = [...root.querySelectorAll<HTMLButtonElement>(".source-tab")];
+        expect(tabs.map((tab) => tab.textContent)).toEqual(["全部(0)"]);
+        expect(root.querySelector(".empty")?.textContent).toBe(
+            "未开启任何字幕来源，请在「同步」页的字幕来源中开启",
+        );
+    });
+
+    it("当前选中的来源被关闭后自动回到「全部」", async () => {
+        const {panel, root} = await mountPanel();
+        const progress = {
+            providerStates: {
+                xunlei: {providerId: "xunlei", status: "success" as const, resultCount: 1},
+                avsub: {providerId: "avsub", status: "success" as const, resultCount: 1},
+            },
+            results: [
+                {providerId: "xunlei", sourceId: "x-1", title: "迅雷字幕A", format: "srt" as const},
+                {providerId: "avsub", sourceId: "a-1", title: "AVSub字幕B", format: "srt" as const},
+            ],
+            done: true,
+        };
+        panel.setProgress(progress);
+        await flush();
+
+        [...root.querySelectorAll<HTMLButtonElement>(".source-tab")]
+            .find((tab) => tab.dataset.sourceTab === "avsub")?.click();
+        await flush();
+        expect(root.textContent).not.toContain("迅雷字幕A");
+
+        panel.setSettings({...DEFAULT_SETTINGS, providers: {avsub: {enabled: false}}});
+        await flush();
+
+        const allTab = [...root.querySelectorAll<HTMLButtonElement>(".source-tab")]
+            .find((tab) => tab.dataset.sourceTab === "all");
+        expect(allTab?.getAttribute("aria-pressed")).toBe("true");
+        expect(root.textContent).toContain("迅雷字幕A");
+        expect(root.textContent).not.toContain("AVSub字幕B");
     });
 });

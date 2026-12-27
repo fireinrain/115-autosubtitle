@@ -32,6 +32,8 @@ export interface SearchCacheKeyInput {
     code: string;
     duration?: number;
     fileName?: string;
+    /** 本次参与搜索的来源 id（排序后拼进 key），切换来源开关后不会误用旧来源集合的缓存。 */
+    providerIds?: string[];
 }
 
 function normalizeCode(code: string): string {
@@ -50,11 +52,14 @@ function normalizeFileName(name?: string): string {
 export function buildAutoSearchCacheKey(input: SearchCacheKeyInput): string {
     const code = normalizeCode(input.code);
     if (!code) return "";
-    if (input.duration !== undefined && isFiniteNumber(input.duration) && input.duration > 0) {
-        return `${code}|dur:${Math.floor(input.duration / 60)}`;
-    }
-    const fileName = normalizeFileName(input.fileName);
-    return fileName ? `${code}|name:${fileName}` : `${code}|name:unknown`;
+    const base = input.duration !== undefined && isFiniteNumber(input.duration) && input.duration > 0
+        ? `${code}|dur:${Math.floor(input.duration / 60)}`
+        : `${code}|name:${normalizeFileName(input.fileName) || "unknown"}`;
+    if (!input.providerIds) return base;
+    const providers = [...new Set(input.providerIds.map((id) => id.trim().toLowerCase()).filter(Boolean))]
+        .sort()
+        .join(",");
+    return `${base}|providers:${providers}`;
 }
 
 function emptyPayload(): SearchCachePayload {

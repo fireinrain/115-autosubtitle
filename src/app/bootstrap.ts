@@ -106,6 +106,7 @@ export async function bootstrap(): Promise<void> {
     onPositioningChange: (enabled) => handlePositioningChange(enabled),
     onCheckProviders: () => void handleCheckProviders(),
     onBackfillSources: () => void handleBackfillSources(),
+    onProviderToggle: (providerId, enabled) => void handleProviderToggle(providerId, enabled),
   });
 
   let lastAutoSearchKey = "";
@@ -480,6 +481,14 @@ export async function bootstrap(): Promise<void> {
     }
   }
 
+  /** 当前设置下参与在线搜索的来源 id（排序后用于自动搜索缓存 key）。 */
+  function enabledOnlineProviderIds(): string[] {
+    return providerManager
+        .getEnabledOnline(currentSettings)
+        .map((provider) => provider.id)
+        .sort();
+  }
+
   async function handleSearch(
       code: string,
       origin: VideoIdentity | null = controller.getCurrentIdentity(),
@@ -497,6 +506,8 @@ export async function bootstrap(): Promise<void> {
     const requestId = ++searchRequestId;
     // 每次搜索都从「全部」来源开始展示。
     panel.resetSourceFilter();
+    // 以本次搜索实际启用的来源集合写入缓存 key，之后切换来源开关不会误用旧结果。
+    const providerIds = enabledOnlineProviderIds();
 
     const identity = origin;
     // 搜索期间用户可能切换视频。用发起时的文件身份和代次做校验，
@@ -536,6 +547,7 @@ export async function bootstrap(): Promise<void> {
             code,
             duration: identity?.duration,
             fileName: identity?.originalFileName,
+            providerIds,
           });
           const hasFailure = Object.values(latest.providerStates).some(
               (state) => state.status === "error" || state.status === "timeout",
@@ -558,6 +570,8 @@ export async function bootstrap(): Promise<void> {
    */
   async function handleAutoSearch(): Promise<void> {
     if (!currentSettings.autoSearch) return;
+    // 所有在线来源都关闭时不发请求、也不读自动搜索缓存（缓存可能是开启来源时写入的）。
+    if (enabledOnlineProviderIds().length === 0) return;
 
     // 115 的时长/标题通常晚于 video 元素就绪。先等一小段时间让 identity 补全，
     // 避免用弱 videoKey 查不到缓存就误发搜索请求；期间任何视频切换都会作废旧任务。
@@ -596,6 +610,7 @@ export async function bootstrap(): Promise<void> {
       code,
       duration: currentIdentity.duration,
       fileName: currentIdentity.originalFileName,
+      providerIds: enabledOnlineProviderIds(),
     });
     const cachedResults = autoSearchCache.read(cacheKey);
     if (cachedResults) {
@@ -1027,6 +1042,19 @@ export async function bootstrap(): Promise<void> {
       shortcuts: {...currentSettings.shortcuts, enabled},
     });
     panel.setSettings(currentSettings, false);
+  }
+
+  /** 开启/关闭某个字幕来源：持久化到设置，下一次搜索只请求已开启的来源。 */
+  async function handleProviderToggle(providerId: string, enabled: boolean): Promise<void> {
+    currentSettings = await settingsService.update({
+      providers: {
+        ...currentSettings.providers,
+        [providerId]: {enabled},
+      },
+    });
+    // 面板按钮已经就地更新，这里不整块重建 DOM，避免打断点击焦点。
+    panel.setSettings(currentSettings, false);
+    logger.debug(`字幕来源 ${providerId} 已${enabled ? "开启" : "关闭"}`);
   }
 
   /**

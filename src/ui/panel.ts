@@ -1,5 +1,5 @@
 import type {VideoIdentity} from "../identity/video-identity";
-import type {SubtitleSearchResult} from "../providers/provider";
+import type {SubtitleProvider, SubtitleSearchResult} from "../providers/provider";
 import {providerManager, type ProviderState, type SearchProgress} from "../search/provider-manager";
 import type {GlobalSettings, SubtitleStyleSettings} from "../settings/settings-service";
 import {findFontPreset, FONT_PRESETS, normalizeFontFamily} from "../settings/font-presets";
@@ -32,6 +32,7 @@ export interface PanelCallbacks {
   onPositioningChange: (enabled: boolean) => void;
   onCheckProviders: () => void;
   onBackfillSources: () => void;
+  onProviderToggle: (providerId: string, enabled: boolean) => void;
 }
 
 type PanelTab = "subs" | "style" | "sync" | "cache";
@@ -475,6 +476,13 @@ export class SubtitlePanel {
    */
   setSettings(settings: GlobalSettings, updateView = true): void {
     this.settings = settings;
+    // 当前筛选的来源被关闭后回到「全部」，避免选中一个已不参与搜索的来源。
+    if (this.sourceFilter !== "all") {
+      const provider = providerManager.get(this.sourceFilter);
+      if (provider && !providerManager.isEnabled(provider, settings)) {
+        this.sourceFilter = "all";
+      }
+    }
     if (updateView) this.requestRender(["subs", "style", "sync"]);
   }
 
@@ -1108,23 +1116,31 @@ export class SubtitlePanel {
 
     const progress = this.progress;
     const states = Object.values(progress.providerStates);
-    const onlineProviders = providerManager.getOnlineProviders();
+    // 只展示已开启的在线来源：关掉的来源不显示 Tab，关闭前搜到的旧结果也一并隐藏。
+    const onlineProviders = providerManager.getEnabledOnline(this.settings);
+    const enabledIds = new Set(onlineProviders.map((provider) => provider.id));
+    const results = progress.results.filter((result) => {
+      const provider = providerManager.get(result.providerId);
+      // 未知来源（历史数据）保持原样；已知的在线来源按其启用状态过滤。
+      if (!provider || provider.id === "local") return true;
+      return enabledIds.has(provider.id);
+    });
     const filter = this.sourceFilter;
     const visibleResults =
         filter === "all"
-            ? progress.results
-            : progress.results.filter((result) => result.providerId === filter);
+            ? results
+            : results.filter((result) => result.providerId === filter);
 
     const section = div("section");
     const title = div("section-title");
     title.appendChild(document.createTextNode(
       progress.done
-        ? `在线结果（${progress.results.length}）`
+        ? `在线结果（${results.length}）`
         : "在线搜索结果…",
     ));
     section.appendChild(title);
 
-    section.appendChild(this.renderSourceTabs(onlineProviders, states));
+    section.appendChild(this.renderSourceTabs(onlineProviders, results, states));
 
     const stateRow = div("row");
     stateRow.style.flexWrap = "wrap";
@@ -1182,7 +1198,8 @@ export class SubtitlePanel {
    * 尚未返回的来源在搜索中显示 `…`；结果数为 0 时照常显示 `(0)`。
    */
   private renderSourceTabs(
-      onlineProviders: ReturnType<typeof providerManager.getOnlineProviders>,
+      onlineProviders: SubtitleProvider[],
+      results: SubtitleSearchResult[],
       states: ProviderState[],
   ): HTMLElement {
     const progress = this.progress;
@@ -1191,7 +1208,7 @@ export class SubtitlePanel {
     tabsEl.setAttribute("aria-label", "字幕来源");
 
     const countByProvider = new Map<string, number>();
-    for (const result of progress?.results ?? []) {
+    for (const result of results) {
       countByProvider.set(result.providerId, (countByProvider.get(result.providerId) ?? 0) + 1);
     }
     const stateById = new Map(states.map((state) => [state.providerId, state]));
@@ -1202,7 +1219,7 @@ export class SubtitlePanel {
     };
 
     const entries: Array<{id: string; label: string; countText: string}> = [
-      {id: "all", label: "全部", countText: String(progress?.results.length ?? 0)},
+      {id: "all", label: "全部", countText: String(results.length)},
       ...onlineProviders.map((provider) => ({
         id: provider.id,
         label: provider.shortName ?? provider.name,
@@ -1258,6 +1275,12 @@ export class SubtitlePanel {
       return {message: `${name} 没有搜索到字幕`, showNetworkHint: false};
     }
 
+    if (providerManager.getEnabledOnline(this.settings).length === 0) {
+      return {
+        message: "未开启任何字幕来源，请在「同步」页的字幕来源中开启",
+        showNetworkHint: false,
+      };
+    }
     const allFailed =
         states.length > 0 && states.every((s) => s.status === "error" || s.status === "timeout");
     const networkUnavailable =
@@ -1459,6 +1482,32 @@ export class SubtitlePanel {
 
     const providerSection = div("section");
     providerSection.appendChild(div("section-title", "字幕来源"));
+    for (const provider of providerManager.getOnlineProviders()) {
+      const enabled = providerManager.isEnabled(provider, this.settings);
+      const providerRow = div("row");
+      const providerLabel = div("field-label", provider.name);
+      providerLabel.style.minWidth = "86px";
+      providerRow.appendChild(providerLabel);
+      // 本地记录按钮状态，连续快速点击（设置尚未落盘）也能得到正确的开/关结果。
+      let toggleEnabled = enabled;
+      const toggle = btn(
+          "btn btn-ghost btn-sm",
+          enabled ? "已开启" : "已关闭",
+          () => {
+            toggleEnabled = !toggleEnabled;
+            toggle.textContent = toggleEnabled ? "已开启" : "已关闭";
+            toggle.setAttribute("aria-pressed", String(toggleEnabled));
+            this.callbacks.onProviderToggle(provider.id, toggleEnabled);
+          },
+      );
+      toggle.setAttribute("aria-pressed", String(enabled));
+      toggle.setAttribute("aria-label", `${provider.name} 字幕源`);
+      providerRow.appendChild(toggle);
+      providerSection.appendChild(providerRow);
+    }
+    providerSection.appendChild(
+        div("info", "只并发请求并展示已开启的来源；关闭的来源不会出现在结果来源 Tab 中。"),
+    );
     const checkRow = div("row");
     checkRow.appendChild(
         btn("btn btn-ghost btn-sm", "检测来源", () => this.callbacks.onCheckProviders()),

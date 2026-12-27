@@ -32,6 +32,34 @@ describe("AutoSearchCache", () => {
             .toBe("ABC-123|name:abc-123.mp4");
     });
 
+    it("启用来源集合参与 key：排序去重，切换来源开关后不会命中旧集合的缓存", () => {
+        expect(buildAutoSearchCacheKey({
+            code: "abc-123",
+            duration: 7216.3,
+            providerIds: ["xunlei", "subtitlecat", "avsub"],
+        })).toBe("ABC-123|dur:120|providers:avsub,subtitlecat,xunlei");
+        expect(buildAutoSearchCacheKey({
+            code: "abc-123",
+            duration: 7216.3,
+            providerIds: ["XUNLEI", " xunlei ", "avsub"],
+        })).toBe("ABC-123|dur:120|providers:avsub,xunlei");
+        // 关闭一个来源后 key 不同，不会误用之前三个来源的缓存。
+        expect(buildAutoSearchCacheKey({
+            code: "abc-123",
+            duration: 7216.3,
+            providerIds: ["xunlei", "subtitlecat"],
+        })).not.toBe(buildAutoSearchCacheKey({
+            code: "abc-123",
+            duration: 7216.3,
+            providerIds: ["xunlei", "subtitlecat", "avsub"],
+        }));
+        expect(buildAutoSearchCacheKey({
+            code: "abc-123",
+            duration: 7216.3,
+            providerIds: [],
+        })).toBe("ABC-123|dur:120|providers:");
+    });
+
     it("缓存结果并在 TTL 内命中", () => {
         let now = 1_000;
         const cache = new AutoSearchCache(() => now);

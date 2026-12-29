@@ -59,6 +59,7 @@ class FakeDrive {
   };
   fileParents: Record<string, string> = {"1001": "500"};
   fileNames: Record<string, string> = {"1001": "ABC-123.mp4"};
+  pickCodes: Record<string, string> = {"pc-1001": "1001"};
   searchPages: unknown[][] = [[]];
   searchCount?: number;
   userId: number | null = 777;
@@ -99,13 +100,16 @@ class FakeDrive {
   private handle(options: GmRequestOptions): unknown {
     const url = new URL(options.url);
     if (url.hostname === "webapi.115.com" && url.pathname === "/files/get_info") {
-      const id = url.searchParams.get("file_id") ?? "";
+      const pickCode = url.searchParams.get("pick_code") ?? "";
+      const id = url.searchParams.get("file_id") ?? (pickCode ? this.pickCodes[pickCode] ?? "" : "");
       if (this.folders[id]) {
         return {state: true, data: [{cid: id, n: this.folders[id]!.name, pid: "0"}]};
       }
       const cid = this.fileParents[id];
       if (cid) {
-        return {state: true, data: [{fid: id, cid, n: this.fileNames[id] ?? ""}]};
+        const record: Record<string, string> = {fid: id, cid, n: this.fileNames[id] ?? ""};
+        if (pickCode) record.pc = pickCode;
+        return {state: true, data: [record]};
       }
       return {state: false, message: "参数错误。"};
     }
@@ -280,6 +284,51 @@ describe("uploadSubtitleTo115", () => {
     expect(ossBody).toContain("ABC-123");
     expect(drive.uploads).toHaveLength(1);
     expect(drive.uploads[0]?.cid).toBe("500");
+  });
+
+  it("旧版 115vod 播放页只传 pickcode 时，通过 get_info?pick_code= 反查 fid/cid 后上传当前目录", async () => {
+    const drive = new FakeDrive();
+    drive.folders["500"] = {name: "旧版播放页目录", files: [{n: "ABC-123.mp4", fid: "1001"}]};
+    const summary = await uploadSubtitleTo115(
+        {pickcode: "pc-1001", fileName: "ABC-123.srt", bytes: subtitleBytes, uploadAllSameCode: false},
+        drive.requester,
+    );
+    expect(summary.results).toEqual([
+      {
+        target: {cid: "500", name: "旧版播放页目录", isCurrent: true},
+        status: "uploaded",
+        fileId: "9001",
+      },
+    ]);
+    const infoCall = new URL(drive.urls()[0]!);
+    expect(infoCall.pathname).toBe("/files/get_info");
+    expect(infoCall.searchParams.get("pick_code")).toBe("pc-1001");
+    expect(infoCall.searchParams.get("file_id")).toBeNull();
+    expect(drive.uploads[0]?.cid).toBe("500");
+  });
+
+  it("pickcode 无法反查到文件时返回明确错误", async () => {
+    const drive = new FakeDrive();
+    drive.pickCodes = {};
+    await expect(
+        uploadSubtitleTo115(
+            {pickcode: "pc-missing", fileName: "ABC-123.srt", bytes: subtitleBytes, uploadAllSameCode: false},
+            drive.requester,
+        ),
+    ).rejects.toMatchObject({code: "M115_UPLOAD_FAILED", message: expect.stringMatching(/文件信息|参数错误/)});
+    expect(drive.uploads).toHaveLength(0);
+  });
+
+  it("fid 与 pickcode 同时存在时优先使用 fid，不调用 pick_code 反查", async () => {
+    const drive = new FakeDrive();
+    const summary = await uploadSubtitleTo115(
+        {fid: "1001", pickcode: "pc-1001", fileName: "ABC-123.srt", bytes: subtitleBytes, uploadAllSameCode: false},
+        drive.requester,
+    );
+    expect(summary.results[0]?.status).toBe("uploaded");
+    const infoCall = new URL(drive.urls()[0]!);
+    expect(infoCall.searchParams.get("file_id")).toBe("1001");
+    expect(infoCall.searchParams.get("pick_code")).toBeNull();
   });
 
   it("目标目录已有同名文件时跳过上传（不产生同名副本）", async () => {

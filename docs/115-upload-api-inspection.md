@@ -1,6 +1,6 @@
 # 115 目录字幕上传 API 实测记录
 
-> 检查日期：2026-12-29
+> 检查日期：2026-12-29（2026-12-30 补充 pickcode 反查实测）
 > 浏览器：Chrome（桌面端，已登录 115 账号，通过本机 DevTools 调试端口连接真实页面）
 > 目标页面：`https://115.com/players/video/<pickcode>?name=<文件名>&fid=<fid>`（已隐去具体 pickcode / 文件名）
 > 对应实现：`src/upload/m115-drive-upload.ts`
@@ -9,7 +9,8 @@
 ## 1. 结论摘要
 
 - 115 网页端上传字幕不需要私有接口，走的是 115 网页版公开使用的 `webapi.115.com` + `proapi.115.com` + `uplb.115.com` + 阿里云 OSS 表单上传流程。
-- 当前视频所在目录通过 `files/get_info?file_id=<fid>` 得到父目录 `cid`，其中 `fid` 取自播放页 URL 的数字参数，不能用 pickcode 代替。
+- 当前视频所在目录通过 `files/get_info?file_id=<fid>` 得到父目录 `cid`，其中 `fid` 取自播放页 URL 的数字参数。
+- 旧版 `115vod.com/?pickcode=...` 播放页没有数字 `fid`，但可通过 `files/get_info?pick_code=<pickcode>` 反查，响应同时返回 `fid` 与父目录 `cid`（2026-12-30 实测）。
 - 同番号目录通过 `webapi.115.com/files/search` 搜索，但 115 的搜索是宽松匹配（搜 `BBAN-617` 会返回 `BBAN-618`、`BBAN-611` 等），必须在本地用番号正则做边界过滤。
 - 上传分三步：`sampleinitupload.php` 取 OSS 表单参数 → 直接 POST 到 `init.host`（阿里云 OSS）→ 由 OSS 回调 115 落库。
 - **关键坑**：OSS 请求地址必须与 `init.host` 完全一致（如 `https://fhnfile.oss-cn-shenzhen.aliyuncs.com`），不能在末尾追加 `/`。追加 `/` 时 OSS 返回 HTTP 200 但正文为 115 回调的 `{"state":false,"message":"参数错误。"}`。
@@ -23,7 +24,9 @@
 GET https://webapi.115.com/files/get_info?file_id=<fid>
 ```
 
-- `file_id` 必须是数字文件 ID（播放页 URL 的 `fid` 参数）；传 pickcode 会返回 `state:false` / `参数错误。`。
+- `file_id` 必须是数字文件 ID（播放页 URL 的 `fid` 参数）；把 pickcode 传给 `file_id` 会返回 `state:false` / `参数错误。`。
+- 参数名必须是 `pick_code`；2026-12-30 在已登录的 `115.com` 播放页实测：
+  `GET https://webapi.115.com/files/get_info?pick_code=<pickcode>` 返回 `state:true`，`data[0]` 同时包含 `fid`、`cid`、`n`、`pc` 等字段，可据此定位旧版播放页当前视频的父目录。
 - 响应 `data[0].cid` 为文件父目录 ID。
 - 目录名通过再次请求 `get_info?file_id=<cid>` 取 `data[0].n`；该请求失败不影响上传，仅影响提示名称。
 - `cid="0"` 表示根目录。

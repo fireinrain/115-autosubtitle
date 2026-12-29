@@ -7,6 +7,8 @@ import {SubtitleError, isSubtitleError} from "../utils/errors";
  *
  * 接口来源（2026-12-29 在真实 115 页面上实测，详见 docs/115-upload-api-inspection.md）：
  * - 文件信息：GET  https://webapi.115.com/files/get_info?file_id=<fid>      → data[0].cid 为父目录
+ * - 提取码反查：GET https://webapi.115.com/files/get_info?pick_code=<pickcode> → data[0] 同时含 fid 与父目录 cid
+ *   （2026-12-30 实测，用于旧版 115vod.com 播放页只有 pickcode、没有数字 fid 的场景）
  * - 目录搜索：GET  https://webapi.115.com/files/search?...&search_value=番号&type=0
  * - 目录列表：GET  https://webapi.115.com/files?aid=1&cid=<cid>&show_dir=1
  * - 上传信息：GET  https://proapi.115.com/app/uploadinfo?t=<ms>             → user_id
@@ -46,7 +48,9 @@ export interface M115UploadSummary {
 
 export interface UploadSubtitleTo115Options {
   /** URL 中的数字文件 ID（fid），用于定位当前视频所在目录。 */
-  fid: string;
+  fid?: string;
+  /** 旧版 115vod.com 播放页的 pickcode；没有 fid 时通过 115 接口反查文件信息。 */
+  pickcode?: string;
   fileName: string;
   bytes: ArrayBuffer;
   /** 番号，用于搜索同番号目录；为空时只上传到当前目录。 */
@@ -180,18 +184,48 @@ async function fetchFileInfo(
   return {cid: asString(first.cid), name: asString(first.n)};
 }
 
+async function resolveVideoFile(
+    ref: {fid?: string; pickcode?: string},
+    requester: M115Requester,
+    signal?: AbortSignal,
+): Promise<{fid: string; cid: string; name: string}> {
+  const trimmedFid = ref.fid?.trim() ?? "";
+  const pickcode = ref.pickcode?.trim() ?? "";
+  let param: string;
+  if (trimmedFid) {
+    if (!/^\d+$/.test(trimmedFid)) {
+      throw uploadError("无法确定当前视频所在目录：播放页 URL 缺少有效的 fid");
+    }
+    param = `file_id=${encodeURIComponent(trimmedFid)}`;
+  } else if (pickcode) {
+    if (!/^[A-Za-z0-9_-]+$/.test(pickcode)) {
+      throw uploadError("无法确定当前视频所在目录：播放页 URL 缺少有效的 pickcode");
+    }
+    param = `pick_code=${encodeURIComponent(pickcode)}`;
+  } else {
+    throw uploadError("无法确定当前视频所在目录：播放页 URL 缺少有效的 fid 或 pickcode");
+  }
+
+  const url = `https://${WEBAPI_HOST}/files/get_info?${param}`;
+  const text = await callApi(requester, {url, signal}, WEBAPI_HOST);
+  const json = parseJsonObject(text);
+  if (!json) throw uploadError("无法获取当前视频的 115 文件信息：返回数据无法解析");
+  assertApiState(json, "无法获取当前视频的 115 文件信息");
+  const first = Array.isArray(json.data) ? asRecord(json.data[0]) : null;
+  if (!first) throw uploadError("无法获取当前视频的 115 文件信息");
+  const cid = asString(first.cid);
+  const fid = asString(first.fid) || trimmedFid;
+  if (!cid) throw uploadError("无法获取当前视频所在目录");
+  return {fid, cid, name: asString(first.n)};
+}
+
 async function resolveCurrentFolder(
-    fid: string,
+    ref: {fid?: string; pickcode?: string},
     requester: M115Requester,
     signal?: AbortSignal,
 ): Promise<M115FolderTarget> {
-  const trimmedFid = fid.trim();
-  if (!/^\d+$/.test(trimmedFid)) {
-    throw uploadError("无法确定当前视频所在目录：播放页 URL 缺少有效的 fid");
-  }
-  const info = await fetchFileInfo(trimmedFid, requester, signal);
+  const info = await resolveVideoFile(ref, requester, signal);
   const cid = info.cid;
-  if (!cid) throw uploadError("无法获取当前视频所在目录");
   if (cid === "0") return {cid, name: "根目录", isCurrent: true};
 
   // 目录名只用于提示，获取失败不影响上传。
@@ -504,12 +538,12 @@ export async function uploadSubtitleTo115(
     options: UploadSubtitleTo115Options,
     requester: M115Requester = gmRequestClient,
 ): Promise<M115UploadSummary> {
-  const {fid, fileName, bytes, code, uploadAllSameCode, signal} = options;
+  const {fid, pickcode, fileName, bytes, code, uploadAllSameCode, signal} = options;
   if (bytes.byteLength > MAX_UPLOAD_BYTES) {
     throw uploadError(`字幕文件超过 ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)}MB，无法自动上传`);
   }
 
-  const current = await resolveCurrentFolder(fid, requester, signal);
+  const current = await resolveCurrentFolder({fid, pickcode}, requester, signal);
   const targets: M115FolderTarget[] = [current];
   let searchError: string | undefined;
 

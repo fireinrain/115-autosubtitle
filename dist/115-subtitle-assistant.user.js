@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         115 AutoSubtitle
 // @namespace    https://greasyfork.org/zh-CN/scripts/603548
-// @version      0.3.8
+// @version      0.3.9
 // @author       fireinrain
 // @description  115 网盘 / 115 视频播放器字幕助手。支持按番号 / 文件名自动搜索在线字幕，自建字幕叠加层显示，本地 IndexedDB 缓存，多字幕源（迅雷字幕、SubtitleCat、AVSub）并行搜索，结果按来源分 Tab 查看。
 // @license      MIT License
@@ -6348,11 +6348,36 @@
 			name: asString(first.n)
 		};
 	}
-	async function resolveCurrentFolder(fid, requester, signal) {
-		const trimmedFid = fid.trim();
-		if (!/^\d+$/.test(trimmedFid)) throw uploadError("无法确定当前视频所在目录：播放页 URL 缺少有效的 fid");
-		const cid = (await fetchFileInfo(trimmedFid, requester, signal)).cid;
+	async function resolveVideoFile(ref, requester, signal) {
+		const trimmedFid = ref.fid?.trim() ?? "";
+		const pickcode = ref.pickcode?.trim() ?? "";
+		let param;
+		if (trimmedFid) {
+			if (!/^\d+$/.test(trimmedFid)) throw uploadError("无法确定当前视频所在目录：播放页 URL 缺少有效的 fid");
+			param = `file_id=${encodeURIComponent(trimmedFid)}`;
+		} else if (pickcode) {
+			if (!/^[A-Za-z0-9_-]+$/.test(pickcode)) throw uploadError("无法确定当前视频所在目录：播放页 URL 缺少有效的 pickcode");
+			param = `pick_code=${encodeURIComponent(pickcode)}`;
+		} else throw uploadError("无法确定当前视频所在目录：播放页 URL 缺少有效的 fid 或 pickcode");
+		const json = parseJsonObject(await callApi(requester, {
+			url: `https://${WEBAPI_HOST}/files/get_info?${param}`,
+			signal
+		}, WEBAPI_HOST));
+		if (!json) throw uploadError("无法获取当前视频的 115 文件信息：返回数据无法解析");
+		assertApiState(json, "无法获取当前视频的 115 文件信息");
+		const first = Array.isArray(json.data) ? asRecord(json.data[0]) : null;
+		if (!first) throw uploadError("无法获取当前视频的 115 文件信息");
+		const cid = asString(first.cid);
+		const fid = asString(first.fid) || trimmedFid;
 		if (!cid) throw uploadError("无法获取当前视频所在目录");
+		return {
+			fid,
+			cid,
+			name: asString(first.n)
+		};
+	}
+	async function resolveCurrentFolder(ref, requester, signal) {
+		const cid = (await resolveVideoFile(ref, requester, signal)).cid;
 		if (cid === "0") return {
 			cid,
 			name: "根目录",
@@ -6578,9 +6603,12 @@
 		return { fileId: data ? asString(data.file_id) : void 0 };
 	}
 	async function uploadSubtitleTo115(options, requester = gmRequestClient) {
-		const { fid, fileName, bytes, code, uploadAllSameCode, signal } = options;
+		const { fid, pickcode, fileName, bytes, code, uploadAllSameCode, signal } = options;
 		if (bytes.byteLength > MAX_UPLOAD_BYTES) throw uploadError(`字幕文件超过 ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)}MB，无法自动上传`);
-		const targets = [await resolveCurrentFolder(fid, requester, signal)];
+		const targets = [await resolveCurrentFolder({
+			fid,
+			pickcode
+		}, requester, signal)];
 		let searchError;
 		if (uploadAllSameCode && code?.trim()) try {
 			const matched = await searchFoldersByCode(code, requester, signal);
@@ -6627,6 +6655,32 @@
 			results,
 			searchError
 		};
+	}
+	function is115PlayerHostname(hostname) {
+		const host = hostname.toLowerCase();
+		return host === "115.com" || host.endsWith(".115.com") || host === "115vod.com" || host.endsWith(".115vod.com");
+	}
+	function normalizePickcode(value) {
+		const trimmed = value?.trim();
+		return trimmed && /^[A-Za-z0-9_-]+$/.test(trimmed) ? trimmed : void 0;
+	}
+	function parse115VideoRef(href) {
+		let url;
+		try {
+			url = new URL(href);
+		} catch {
+			return null;
+		}
+		if (!is115PlayerHostname(url.hostname)) return null;
+		const fid = url.searchParams.get("fid");
+		if (fid && /^\d+$/.test(fid)) return { fid };
+		const queryPickcode = normalizePickcode(url.searchParams.get("pickcode"));
+		if (queryPickcode) return { pickcode: queryPickcode };
+		if (url.hostname.toLowerCase() === "115.com" || url.hostname.toLowerCase().endsWith(".115.com")) {
+			const pathPickcode = normalizePickcode(/^\/players\/video\/([A-Za-z0-9_-]+)/.exec(url.pathname)?.[1]);
+			if (pathPickcode) return { pickcode: pathPickcode };
+		}
+		return null;
 	}
 	function normalizeSubtitleSource(bytes, fileName, format) {
 		if (format !== "ass" && format !== "ssa") return {
@@ -6729,44 +6783,32 @@
 		function showWarning(message) {
 			panel.showToast(message, "warn");
 		}
-		function current115VideoFid() {
-			try {
-				const url = new URL(window.location.href);
-				if (url.hostname !== "115.com" && !url.hostname.endsWith(".115.com")) return null;
-				const fid = url.searchParams.get("fid");
-				return fid && /^\d+$/.test(fid) ? fid : null;
-			} catch {
-				return null;
-			}
-		}
-		function is115PlayerHost() {
-			try {
-				const hostname = new URL(window.location.href).hostname;
-				return hostname === "115.com" || hostname.endsWith(".115.com");
-			} catch {
-				return false;
-			}
+		function current115VideoRef() {
+			return parse115VideoRef(window.location.href);
 		}
 		async function maybeAutoUploadSubtitle(record, identity) {
 			if (!currentSettings.upload.enabled) return;
-			if (!identity || !is115PlayerHost()) return;
-			const fid = current115VideoFid();
-			if (!fid) {
+			if (!identity) return;
+			const videoRef = current115VideoRef();
+			if (!videoRef) {
 				panel.showToast("自动上传跳过：无法识别当前视频文件 ID", "warn");
 				return;
 			}
+			const videoKey = videoRef.fid ?? videoRef.pickcode ?? "";
 			const code = normalizeSubtitleCode(currentManualCode || record.code || identity.code || "");
 			const uploadAllSameCode = currentSettings.upload.uploadAllSameCode;
 			const fileName = subtitleExportFileName(record);
-			const taskKey = `${fid}|${fileName}|${uploadAllSameCode ? "all" : "current"}|${code}`;
+			const taskKey = `${videoKey}|${fileName}|${uploadAllSameCode ? "all" : "current"}|${code}`;
 			if (activeUploads.has(taskKey)) return;
 			activeUploads.add(taskKey);
 			panel.showToast("正在上传字幕到 115…");
 			try {
+				const bytes = await record.rawBlob.arrayBuffer();
 				const summary = await uploadSubtitleTo115({
-					fid,
+					fid: videoRef.fid,
+					pickcode: videoRef.pickcode,
 					fileName,
-					bytes: await record.rawBlob.arrayBuffer(),
+					bytes,
 					code: code || void 0,
 					uploadAllSameCode
 				});

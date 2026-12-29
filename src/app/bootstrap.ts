@@ -22,6 +22,7 @@ import {autoSearchCache, buildAutoSearchCacheKey} from "../search/search-cache";
 import {isSubtitleError} from "../utils/errors";
 import {convertAssToVtt} from "../subtitle/ass-to-vtt";
 import {uploadSubtitleTo115} from "../upload/m115-drive-upload";
+import {parse115VideoRef} from "../upload/115-video-ref";
 
 interface NormalizedSubtitleSource {
   bytes: ArrayBuffer;
@@ -172,50 +173,39 @@ export async function bootstrap(): Promise<void> {
     panel.showToast(message, "warn");
   }
 
-  /** 读取当前 115 播放页 URL 里的数字文件 ID（fid）；非 115.com 页面返回 null。 */
-  function current115VideoFid(): string | null {
-    try {
-      const url = new URL(window.location.href);
-      if (url.hostname !== "115.com" && !url.hostname.endsWith(".115.com")) return null;
-      const fid = url.searchParams.get("fid");
-      return fid && /^\d+$/.test(fid) ? fid : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function is115PlayerHost(): boolean {
-    try {
-      const hostname = new URL(window.location.href).hostname;
-      return hostname === "115.com" || hostname.endsWith(".115.com");
-    } catch {
-      return false;
-    }
+  /**
+   * 读取当前 115 播放页的视频引用：
+   * - 新版 `115.com/players/video/*` 优先使用 URL 数字 fid；
+   * - 旧版 `115vod.com/?pickcode=...` 使用 pickcode，上传时由 115 接口反查 fid/cid。
+   */
+  function current115VideoRef(): {fid?: string; pickcode?: string} | null {
+    return parse115VideoRef(window.location.href);
   }
 
   /**
    * 用户显式选用字幕（在线结果「使用」/ 已缓存「使用」/ 同番号「复用」）后的自动上传。
    *
-   * 只在设置开启且当前页是 115.com 播放页时触发；上传失败只给出非阻塞提示，
-   * 不影响字幕已经生效；切换视频不会把旧视频的字幕传到新目录（fid 在点击时捕获）。
+   * 只在设置开启且当前页是受支持的 115 播放页（115.com / 115vod.com）时触发；
+   * 上传失败只给出非阻塞提示，不影响字幕已经生效；切换视频不会把旧视频的字幕传到新目录
+   * （视频引用 fid/pickcode 在点击时捕获）。
    */
   async function maybeAutoUploadSubtitle(
       record: SubtitleRecord,
       identity: VideoIdentity | null,
   ): Promise<void> {
     if (!currentSettings.upload.enabled) return;
-    // 旧版 115vod 播放页没有 115.com 的 fid 与登录态接口，直接跳过。
-    if (!identity || !is115PlayerHost()) return;
-    const fid = current115VideoFid();
-    if (!fid) {
+    if (!identity) return;
+    const videoRef = current115VideoRef();
+    if (!videoRef) {
       panel.showToast("自动上传跳过：无法识别当前视频文件 ID", "warn");
       return;
     }
+    const videoKey = videoRef.fid ?? videoRef.pickcode ?? "";
 
     const code = normalizeSubtitleCode(currentManualCode || record.code || identity.code || "");
     const uploadAllSameCode = currentSettings.upload.uploadAllSameCode;
     const fileName = subtitleExportFileName(record);
-    const taskKey = `${fid}|${fileName}|${uploadAllSameCode ? "all" : "current"}|${code}`;
+    const taskKey = `${videoKey}|${fileName}|${uploadAllSameCode ? "all" : "current"}|${code}`;
     if (activeUploads.has(taskKey)) return;
     activeUploads.add(taskKey);
 
@@ -223,7 +213,8 @@ export async function bootstrap(): Promise<void> {
     try {
       const bytes = await record.rawBlob.arrayBuffer();
       const summary = await uploadSubtitleTo115({
-        fid,
+        fid: videoRef.fid,
+        pickcode: videoRef.pickcode,
         fileName,
         bytes,
         code: code || undefined,

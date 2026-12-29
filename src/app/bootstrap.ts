@@ -1,14 +1,15 @@
 import {m115VideoAdapter} from "../player/m115-video-adapter";
 import {PlayerController} from "../player/player-controller";
 import {SubtitlePanel} from "../ui/panel";
-import {type GlobalSettings, settingsService} from "../settings/settings-service";
-import {subtitleRepository} from "../storage/subtitle-repository";
+import {type GlobalSettings, type UploadSettings, settingsService} from "../settings/settings-service";
+import {normalizeSubtitleCode, subtitleRepository} from "../storage/subtitle-repository";
 import {subtitleSearchEngine} from "../search/search-engine";
 import type {SearchProgress} from "../search/provider-manager";
 import {providerManager} from "../search/provider-manager";
 import {detectFormat, PARSER_VERSION, parseSubtitle} from "../subtitle/parsers";
 import {decodeRawSubtitle, formatCuesWithTimestamps, limitPreviewText,} from "../subtitle/preview";
 import {localFileProvider} from "../providers/local-provider";
+import {avSubProvider} from "../providers/avsub-provider";
 import {computeChecksum, uuid} from "../utils/hash";
 import {logger} from "../utils/logger";
 import type {SubtitleSearchResult} from "../providers/provider";
@@ -20,6 +21,7 @@ import {fileIdFromVideoKey, metadataSync, type RemoteSubtitleMeta} from "../stor
 import {autoSearchCache, buildAutoSearchCacheKey} from "../search/search-cache";
 import {isSubtitleError} from "../utils/errors";
 import {convertAssToVtt} from "../subtitle/ass-to-vtt";
+import {uploadSubtitleTo115} from "../upload/m115-drive-upload";
 
 interface NormalizedSubtitleSource {
   bytes: ArrayBuffer;
@@ -74,6 +76,17 @@ export async function bootstrap(): Promise<void> {
   const settings = await settingsService.load();
   logger.setEnabled(settings.debug);
 
+  // 把已保存的 AVSub 账号同步给 Provider；留空则按访客请求。
+  avSubProvider.setAccount(settings.accounts.avsub.username, settings.accounts.avsub.password);
+  if (
+      providerManager.isEnabled(avSubProvider, settings) &&
+      settings.accounts.avsub.username &&
+      settings.accounts.avsub.password
+  ) {
+    // 后台预登录，失败不影响启动；真正搜索/下载时会再尝试并把原因交给用户。
+    void avSubProvider.loginNow().catch((e) => logger.debug("AVSub 启动预登录失败", e));
+  }
+
   if (!settings.enabled) {
     logger.info("字幕助手已在设置中禁用");
     return;
@@ -95,18 +108,24 @@ export async function bootstrap(): Promise<void> {
       panel.setSubtitleVisible(enabled);
     },
     onAutoSearchChange: (enabled) => void handleAutoSearchChange(enabled),
+    onUploadSettingsChange: (patch) => void handleUploadSettingsChange(patch),
     onShortcutChange: (enabled) => void handleShortcutChange(enabled),
     onClearCache: () => handleClearCache(),
     onDeleteSubtitle: (id) => handleDeleteSubtitle(id),
     onCleanupCache: () => void handleCleanupCache(),
     onDeduplicateCache: () => void handleDeduplicateCache(),
     onExportAll: () => void handleExportAll(),
+    onExportSubtitle: (record) => void handleExportSubtitle(record),
+    onExportSubtitles: (records) => void handleExportSubtitles(records),
     onRefreshSync: () => void handleRefreshSync(),
     onClearRemoteSync: () => void handleClearRemoteSync(),
     onPositioningChange: (enabled) => handlePositioningChange(enabled),
     onCheckProviders: () => void handleCheckProviders(),
     onBackfillSources: () => void handleBackfillSources(),
     onProviderToggle: (providerId, enabled) => void handleProviderToggle(providerId, enabled),
+    onReuseSameCodeSubtitle: (record) => void handleReuseSameCodeSubtitle(record),
+    onAvsubAccountSave: (username, password) => handleAvsubAccountSave(username, password),
+    getAvsubAuthState: () => avSubProvider.getAuthStatus(),
   });
 
   let lastAutoSearchKey = "";
@@ -128,6 +147,8 @@ export async function bootstrap(): Promise<void> {
   let searchRequestId = 0;
   /** 所有在途下载；切换视频时统一取消，避免下载完成后挂到新视频上。 */
   const activeDownloads = new Set<AbortController>();
+  /** 在途的 115 自动上传任务 key，避免重复点击「使用」并发上传同一文件。 */
+  const activeUploads = new Set<string>();
 
   function beginDownload(): AbortController {
     const controller = new AbortController();
@@ -149,6 +170,119 @@ export async function bootstrap(): Promise<void> {
   /** 用户可见的错误统一走非阻塞 toast，避免 alert 阻断播放器与键盘操作。 */
   function showWarning(message: string): void {
     panel.showToast(message, "warn");
+  }
+
+  /** 读取当前 115 播放页 URL 里的数字文件 ID（fid）；非 115.com 页面返回 null。 */
+  function current115VideoFid(): string | null {
+    try {
+      const url = new URL(window.location.href);
+      if (url.hostname !== "115.com" && !url.hostname.endsWith(".115.com")) return null;
+      const fid = url.searchParams.get("fid");
+      return fid && /^\d+$/.test(fid) ? fid : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function is115PlayerHost(): boolean {
+    try {
+      const hostname = new URL(window.location.href).hostname;
+      return hostname === "115.com" || hostname.endsWith(".115.com");
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 用户显式选用字幕（在线结果「使用」/ 已缓存「使用」/ 同番号「复用」）后的自动上传。
+   *
+   * 只在设置开启且当前页是 115.com 播放页时触发；上传失败只给出非阻塞提示，
+   * 不影响字幕已经生效；切换视频不会把旧视频的字幕传到新目录（fid 在点击时捕获）。
+   */
+  async function maybeAutoUploadSubtitle(
+      record: SubtitleRecord,
+      identity: VideoIdentity | null,
+  ): Promise<void> {
+    if (!currentSettings.upload.enabled) return;
+    // 旧版 115vod 播放页没有 115.com 的 fid 与登录态接口，直接跳过。
+    if (!identity || !is115PlayerHost()) return;
+    const fid = current115VideoFid();
+    if (!fid) {
+      panel.showToast("自动上传跳过：无法识别当前视频文件 ID", "warn");
+      return;
+    }
+
+    const code = normalizeSubtitleCode(currentManualCode || record.code || identity.code || "");
+    const uploadAllSameCode = currentSettings.upload.uploadAllSameCode;
+    const fileName = subtitleExportFileName(record);
+    const taskKey = `${fid}|${fileName}|${uploadAllSameCode ? "all" : "current"}|${code}`;
+    if (activeUploads.has(taskKey)) return;
+    activeUploads.add(taskKey);
+
+    panel.showToast("正在上传字幕到 115…");
+    try {
+      const bytes = await record.rawBlob.arrayBuffer();
+      const summary = await uploadSubtitleTo115({
+        fid,
+        fileName,
+        bytes,
+        code: code || undefined,
+        uploadAllSameCode,
+      });
+      const uploaded = summary.results.filter((item) => item.status === "uploaded");
+      const existing = summary.results.filter((item) => item.status === "exists");
+      const failed = summary.results.filter((item) => item.status === "failed");
+      if (failed.length > 0) {
+        logger.warn(
+            `自动上传字幕部分失败：${failed
+                .map((item) => `${item.target.name}: ${item.error ?? "未知错误"}`)
+                .join("；")}`,
+        );
+      }
+      if (summary.searchError) {
+        logger.warn(`同番号目录搜索失败：${summary.searchError}`);
+      }
+
+      let message = "";
+      let tone: "success" | "warn" = "success";
+      const notes: string[] = [];
+      if (summary.searchError) notes.push("同番号目录搜索失败，仅上传当前目录");
+      else if (uploadAllSameCode && !code) notes.push("未识别番号，仅上传当前目录");
+
+      if (uploaded.length > 0) {
+        message = uploaded.length === 1
+            ? `已上传字幕到 115：${uploaded[0].target.name}`
+            : `已上传字幕到 ${uploaded.length} 个 115 目录`;
+        if (failed.length > 0) {
+          message += `，${failed.length} 个目录失败`;
+          tone = "warn";
+        }
+        if (notes.length > 0) {
+          message += `（${notes.join("；")}）`;
+          tone = "warn";
+        }
+      } else if (failed.length > 0) {
+        message = `自动上传字幕失败：${failed[0].error ?? "未知错误"}`;
+        tone = "warn";
+      } else if (existing.length > 0) {
+        message = "115 目录中已有同名字幕，跳过上传";
+        if (notes.length > 0) {
+          message += `（${notes.join("；")}）`;
+          tone = "warn";
+        }
+      }
+
+      if (message) panel.showToast(message, tone);
+      logger.info(
+          `自动上传字幕完成：上传 ${uploaded.length}，已存在 ${existing.length}，失败 ${failed.length}`,
+      );
+    } catch (e) {
+      const message = isSubtitleError(e) ? e.message : "自动上传字幕失败";
+      panel.showToast(message, "warn");
+      logger.warn("自动上传字幕失败", e);
+    } finally {
+      activeUploads.delete(taskKey);
+    }
   }
 
   /**
@@ -357,6 +491,8 @@ export async function bootstrap(): Promise<void> {
       if (record?.codeSource === "manual" && record.code) {
         currentManualCode = record.code;
         panel.setIdentity({...current, code: record.code, source: "manual"});
+        // 手动番号优先于自动识别，同番号可复用缓存按手动番号重新匹配。
+        void refreshCacheList();
       }
     } catch (e) {
       logger.warn("读取手动番号失败", e);
@@ -377,6 +513,52 @@ export async function bootstrap(): Promise<void> {
     }
   }
 
+  /**
+   * 显式复用同番号（其他视频文件）已缓存的字幕。
+   *
+   * 不改变原视频的缓存归属：为当前 videoKey 复制一份带新 id 的记录并选中。
+   * 同番号不同文件不会自动共享，必须由用户点击「复用」触发。
+   */
+  async function handleReuseSameCodeSubtitle(record: SubtitleRecord): Promise<void> {
+    const identity = controller.getCurrentIdentity();
+    if (!identity) {
+      showWarning("未检测到视频");
+      return;
+    }
+    const code = currentManualCode || identity.code || "";
+    if (!code || normalizeSubtitleCode(record.code ?? "") !== normalizeSubtitleCode(code)) {
+      showWarning("番号已变化，请重新确认同番号缓存");
+      void refreshCacheList();
+      return;
+    }
+    const epoch = searchEpoch;
+    const token = identityToken(identity);
+    try {
+      const current = await ensureCurrentParser(record);
+      if (epoch !== searchEpoch || identityToken(controller.getCurrentIdentity()) !== token) return;
+      const now = Date.now();
+      const copy: SubtitleRecord = {
+        ...current,
+        id: uuid(),
+        videoKey: identity.videoKey,
+        code,
+        createdAt: now,
+        lastUsedAt: now,
+      };
+      await subtitleRepository.save(copy);
+      await subtitleRepository.setSelectedForVideo(identity.videoKey, copy.id);
+      applySubtitle(copy.title, copy.id, copy.cues, "已复用同番号缓存");
+      void refreshCacheList();
+      publishMetadata();
+      void enforceCacheLimit();
+      void maybeAutoUploadSubtitle(copy, identity);
+      logger.info(`复用同番号缓存字幕：${copy.title}`);
+    } catch (e) {
+      showWarning(isSubtitleError(e) ? e.message : "复用同番号缓存失败");
+      logger.error("复用同番号缓存失败", e);
+    }
+  }
+
   async function handleManualSearch(code: string): Promise<void> {
     const trimmed = code.trim();
     if (!trimmed) {
@@ -391,6 +573,8 @@ export async function bootstrap(): Promise<void> {
       currentManualCode = trimmed;
       panel.setIdentity({...identity, code: trimmed, source: "manual"});
       void persistManualCode(identity, trimmed);
+      // 手动改番号后，同番号可复用缓存也要跟着换。
+      void refreshCacheList();
     }
     lastAutoSearchKey = "";
     // 手动搜索始终重新请求，并跳过来源失败冷却；成功结果会覆盖自动搜索 TTL。
@@ -520,7 +704,12 @@ export async function bootstrap(): Promise<void> {
         identityToken(controller.getCurrentIdentity()) === originToken;
     // 保留最后一次进度：搜索结束时各 Provider 的失败/无结果状态需要继续展示，
     // 之前这里用空对象覆盖，导致错误信息在界面上瞬间消失。
-    let latest: SearchProgress = { providerStates: {}, results: [], done: false };
+    let latest: SearchProgress = {
+      code: code.toUpperCase(),
+      providerStates: {},
+      results: [],
+      done: false,
+    };
     try {
       const results = await subtitleSearchEngine.search(
           {
@@ -615,7 +804,7 @@ export async function bootstrap(): Promise<void> {
     const cachedResults = autoSearchCache.read(cacheKey);
     if (cachedResults) {
       lastAutoSearchKey = code;
-      panel.setProgress({providerStates: {}, results: cachedResults, done: true});
+      panel.setProgress({code: code.toUpperCase(), providerStates: {}, results: cachedResults, done: true});
       panel.showToast(
           cachedResults.length > 0
               ? `使用 15 分钟内的自动搜索结果（${cachedResults.length} 条），请在列表中手动选择`
@@ -838,6 +1027,7 @@ export async function bootstrap(): Promise<void> {
           applySubtitle(current.title, current.id, current.cues, "缓存命中，无需重复下载");
           void refreshCacheList();
           publishMetadata();
+          void maybeAutoUploadSubtitle(current, identity);
           return;
         }
       }
@@ -876,6 +1066,7 @@ export async function bootstrap(): Promise<void> {
           applySubtitle(current.title, current.id, current.cues, "内容相同，已复用缓存");
           void refreshCacheList();
           publishMetadata();
+          void maybeAutoUploadSubtitle(current, identity);
           return;
         }
 
@@ -927,6 +1118,7 @@ export async function bootstrap(): Promise<void> {
           publishMetadata();
           void enforceCacheLimit();
         }
+        void maybeAutoUploadSubtitle(record, identity);
       } else {
         applySubtitle(title, null, parsed.cues, conversionNote(source));
         logger.info("已加载字幕但未检测到视频，无法关联缓存");
@@ -1037,11 +1229,53 @@ export async function bootstrap(): Promise<void> {
     }
   }
 
+  async function handleUploadSettingsChange(patch: Partial<UploadSettings>): Promise<void> {
+    currentSettings = await settingsService.update({
+      upload: {...currentSettings.upload, ...patch},
+    });
+    panel.setSettings(currentSettings, false);
+  }
+
   async function handleShortcutChange(enabled: boolean): Promise<void> {
     currentSettings = await settingsService.update({
       shortcuts: {...currentSettings.shortcuts, enabled},
     });
     panel.setSettings(currentSettings, false);
+  }
+
+  /**
+   * 保存/清除 AVSub 账号：持久化到本机设置后同步给 Provider；
+   * 账号密码都填写时立即登录验证，两项都留空则回到访客模式。
+   */
+  async function handleAvsubAccountSave(
+      username: string,
+      password: string,
+  ): Promise<{ok: boolean; message?: string}> {
+    const nextUsername = username.trim();
+    if (Boolean(nextUsername) !== Boolean(password)) {
+      return {ok: false, message: "请同时填写账号和密码；两项都留空表示访客模式"};
+    }
+    const avsub = nextUsername ? {username: nextUsername, password} : {username: "", password: ""};
+    try {
+      currentSettings = await settingsService.update({
+        accounts: {...currentSettings.accounts, avsub},
+      });
+    } catch (e) {
+      logger.debug("保存 AVSub 账号失败", e);
+      return {ok: false, message: "保存账号失败，请检查浏览器存储权限"};
+    }
+    avSubProvider.setAccount(avsub.username, avsub.password);
+    // 按钮已经就地反馈状态，这里只同步设置对象，不重建设置页 DOM。
+    panel.setSettings(currentSettings, false);
+    if (!nextUsername) {
+      return {ok: true, message: "已清除账号，将按访客请求"};
+    }
+    try {
+      await avSubProvider.loginNow();
+      return {ok: true, message: `已登录：${nextUsername}`};
+    } catch (e) {
+      return {ok: false, message: isSubtitleError(e) ? e.message : "AVSub 登录失败"};
+    }
   }
 
   /** 开启/关闭某个字幕来源：持久化到设置，下一次搜索只请求已开启的来源。 */
@@ -1082,6 +1316,7 @@ export async function bootstrap(): Promise<void> {
       applySubtitle(current.title, current.id, current.cues);
       void refreshCacheList();
       publishMetadata();
+      void maybeAutoUploadSubtitle(current, identity);
     } catch (e) {
       showWarning(isSubtitleError(e) ? e.message : "加载缓存字幕失败");
       logger.error("加载缓存字幕失败", e);
@@ -1130,6 +1365,72 @@ export async function bootstrap(): Promise<void> {
     }
   }
 
+  /** 触发浏览器下载并稍后释放 Object URL。 */
+  function triggerDownload(blob: Blob, fileName: string): void {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  /** 单条字幕导出文件名：去掉非法字符，扩展名按缓存中的实际格式统一。 */
+  function subtitleExportFileName(record: SubtitleRecord): string {
+    const raw = (record.title || record.code || "subtitle").trim();
+    // 去掉控制字符（文件名安全）并替换文件系统非法字符，扩展名按缓存实际格式统一。
+    const cleaned = [...raw]
+        .filter((ch) => ch.charCodeAt(0) >= 0x20 && ch.charCodeAt(0) !== 0x7f)
+        .join("");
+    const base =
+        cleaned
+            .replace(/[\\/:*?"<>|]/g, "_")
+            .replace(/\.(srt|vtt|ass|ssa)$/i, "")
+            .trim() || "subtitle";
+    return `${base}.${record.format}`;
+  }
+
+  /** 导出单条缓存字幕为原始字幕文件（不打包 ZIP）。 */
+  async function handleExportSubtitle(record: SubtitleRecord): Promise<void> {
+    try {
+      const bytes = await record.rawBlob.arrayBuffer();
+      const fileName = subtitleExportFileName(record);
+      triggerDownload(new Blob([bytes], {type: "application/octet-stream"}), fileName);
+      panel.showToast(`已导出：${fileName}`);
+      logger.info(`已导出单条字幕：${record.title}`);
+    } catch (e) {
+      showWarning("导出字幕失败");
+      logger.error("导出单条字幕失败", e);
+    }
+  }
+
+  /** 将缓存 Tab 中勾选的字幕打包为 ZIP 导出；以数据库最新记录为准，忽略已删除的勾选项。 */
+  async function handleExportSubtitles(records: SubtitleRecord[]): Promise<void> {
+    try {
+      if (records.length === 0) {
+        panel.showToast("请先勾选要导出的字幕", "warn");
+        return;
+      }
+      const ids = new Set(records.map((record) => record.id));
+      const latest = await subtitleRepository.getAll();
+      const picked = latest.filter((record) => ids.has(record.id));
+      if (picked.length === 0) {
+        panel.showToast("选中的字幕已不在缓存中", "warn");
+        void refreshCacheList();
+        return;
+      }
+      const blob = await buildSubtitleZip(picked);
+      triggerDownload(blob, "115autosubtitle-selected.zip");
+      panel.showToast(`已导出所选 ${picked.length} 条字幕`);
+      logger.info(`已导出所选字幕压缩包（${picked.length} 条）`);
+    } catch (e) {
+      showWarning("导出字幕失败");
+      logger.error("导出所选字幕失败", e);
+    }
+  }
+
   async function handleExportAll(): Promise<void> {
     try {
       const records = await subtitleRepository.getAll();
@@ -1139,14 +1440,7 @@ export async function bootstrap(): Promise<void> {
       }
 
       const blob = await buildSubtitleZip(records);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "115autosubtitle.zip";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      triggerDownload(blob, "115autosubtitle.zip");
       panel.showToast(`已导出 ${records.length} 条字幕`);
       logger.info(`已导出字幕压缩包（${records.length} 条）`);
     } catch (e) {
@@ -1350,11 +1644,14 @@ export async function bootstrap(): Promise<void> {
     const all = await subtitleRepository.getAll();
     const bytes = all.reduce((sum, record) => sum + record.rawBlob.size, 0);
     panel.setCacheSummary({count: all.length, bytes});
+    // 缓存 Tab 的完整列表不依赖当前视频身份：任何页面都能查看/导出/删除全部缓存。
+    panel.setAllCachedSubtitles(all);
 
     const identity = controller.getCurrentIdentity();
     if (!identity) {
       localSubtitleIds = new Set();
       panel.setCachedSubtitles([]);
+      panel.setSameCodeSubtitles([]);
       refreshRemoteCache();
       return;
     }
@@ -1366,6 +1663,30 @@ export async function bootstrap(): Promise<void> {
                 fileIdFromVideoKey(record.videoKey) === identity.fileId),
     );
     panel.setCachedSubtitles(local);
+
+    // 同番号但不属于当前文件（也不是同一 fileId 的别名 key）的缓存：仅作为显式「复用」候选，
+    // 绝不自动应用。当前视频已经选中字幕时不再提示。
+    const localIds = new Set(local.map((record) => record.id));
+    const code = normalizeSubtitleCode(currentManualCode || identity.code || "");
+    const sameCode: SubtitleRecord[] = [];
+    if (code && !controller.getCurrentSubtitleId()) {
+      const seen = new Set<string>();
+      const sorted = all
+          .filter((record) => !localIds.has(record.id) && normalizeSubtitleCode(record.code ?? "") === code)
+          .sort(
+              (a, b) =>
+                  Math.max(b.lastUsedAt ?? 0, b.createdAt ?? 0) -
+                  Math.max(a.lastUsedAt ?? 0, a.createdAt ?? 0),
+          );
+      for (const record of sorted) {
+        // 内容相同的记录只留最近使用的一条，避免同一字幕多次转存后刷屏。
+        const fingerprint = record.checksum ?? record.id;
+        if (seen.has(fingerprint)) continue;
+        seen.add(fingerprint);
+        sameCode.push(record);
+      }
+    }
+    panel.setSameCodeSubtitles(sameCode);
 
     // 同一条字幕可能在两个域名都缓存过（恢复后会复用 ID），按 ID 去重，
     // 避免本地列表和「其他播放域名」列表重复出现。

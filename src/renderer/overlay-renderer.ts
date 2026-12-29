@@ -1,6 +1,6 @@
 import type { SubtitleCue } from "../subtitle/subtitle-model";
 import type { SubtitleStyleSettings } from "../settings/settings-service";
-import {normalizeFontFamily} from "../settings/font-presets";
+import { buildSubtitleCss } from "./subtitle-css";
 import { logger } from "../utils/logger";
 
 export class OverlayRenderer {
@@ -119,42 +119,9 @@ export class OverlayRenderer {
 
   private applyStyle(): void {
     if (!this.styleEl || !this.currentStyle || !this.stage) return;
-    const s = this.currentStyle;
-    this.styleEl.textContent = `
-      .subtitle-stage {
-        position: absolute;
-        left: ${s.xPercent}%;
-        top: ${s.yPercent}%;
-        transform: translate(-50%, -50%);
-        max-width: ${s.maxWidthPercent}%;
-        width: max-content;
-        text-align: center;
-        pointer-events: ${this.positioning ? "auto" : "none"};
-        cursor: ${this.positioning ? "move" : "default"};
-        touch-action: none;
-        user-select: none;
-        -webkit-user-select: none;
-      }
-      .subtitle-line {
-        /* 字幕用中文字幕字体栈，避免中文回退到西文字体后字形发虚、字重不统一。 */
-        font-family: ${normalizeFontFamily(s.fontFamily)};
-        font-size: ${s.fontSize}px;
-        font-weight: ${s.fontWeight};
-        color: ${s.color};
-        line-height: ${s.lineHeight};
-        letter-spacing: 0.02em;
-        white-space: pre-wrap;
-        text-shadow: ${s.shadow ? `0 2px 4px rgba(0,0,0,0.85), 0 0 8px rgba(0,0,0,0.55)` : "none"};
-        -webkit-text-stroke: ${s.outlineWidth}px ${s.outlineColor};
-        paint-order: stroke fill;
-        background-color: ${s.backgroundOpacity > 0 ? hexToRgba(s.backgroundColor, s.backgroundOpacity / 100) : "transparent"};
-        padding: ${s.backgroundOpacity > 0 ? "4px 8px" : "0"};
-        border-radius: 4px;
-      }
-      .seg-bold { font-weight: 700; }
-      .seg-italic { font-style: italic; }
-      .seg-underline { text-decoration: underline; }
-    `;
+    this.styleEl.textContent = buildSubtitleCss(this.currentStyle, {
+      positioning: this.positioning,
+    });
   }
 
   private render(): void {
@@ -256,12 +223,4 @@ export class OverlayRenderer {
 
 function clampPercent(value: number, min: number, max: number): number {
     return Math.min(max, Math.max(min, value));
-}
-
-function hexToRgba(hex: string, alpha: number): string {
-  const h = hex.replace("#", "");
-  const r = parseInt(h.substring(0, 2), 16);
-  const g = parseInt(h.substring(2, 4), 16);
-  const b = parseInt(h.substring(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }

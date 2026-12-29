@@ -27,7 +27,7 @@ export interface CleanupResult {
 }
 
 /** 番号归一化：去空白、统一大写，避免 `abc-123` 与 `ABC 123` 被当成两组。 */
-function normalizeCode(code: string): string {
+export function normalizeSubtitleCode(code: string): string {
     return code.trim().toUpperCase().replace(/\s+/g, "");
 }
 
@@ -143,7 +143,7 @@ export class SubtitleRepository {
         const groups = new Map<string, SubtitleRecord[]>();
 
         for (const record of all) {
-            const key = normalizeCode(record.code ?? "");
+            const key = normalizeSubtitleCode(record.code ?? "");
             if (!key) continue;
             const list = groups.get(key);
             if (list) list.push(record);
@@ -210,7 +210,7 @@ export class SubtitleRepository {
      * 删除后同步修正选中引用；保留项属于其他视频时清除引用，避免串字幕。
      */
     async replaceByCode(code: string, keepId: string): Promise<{ removed: number }> {
-        const key = normalizeCode(code);
+        const key = normalizeSubtitleCode(code);
         if (!key) return {removed: 0};
 
         const all = await this.getAll();
@@ -218,7 +218,7 @@ export class SubtitleRepository {
         if (!keep) return {removed: 0};
 
         const removed = all.filter(
-            (r) => r.id !== keepId && normalizeCode(r.code ?? "") === key,
+            (r) => r.id !== keepId && normalizeSubtitleCode(r.code ?? "") === key,
         );
         if (removed.length === 0) return {removed: 0};
 

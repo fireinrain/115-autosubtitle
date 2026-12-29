@@ -24,6 +24,11 @@ import { readZipEntries } from "../utils/zip-read";
  * 4. 下载：先 GET /download_page.php?subid=&revid= 建立会话（下发 PHPSESSID），
  *    再 GET /download_sub.php?subid=&revid= 得到 ZIP（含一个 srt）。
  *    缺 revid 或少会话 Cookie 都会 302 到 error_403.php。
+ * 5. 登录（用户可选）：POST /login_do.php，字段 inputLogin / inputPassword /
+ *    remember_me / redirect；成功后会沿用同一 PHPSESSID 的登录会话。
+ *    失败时 302 回 /login.php 并提示 "Sorry, wrong username or password."。
+ *    未登录访客每天只能下载 5 条字幕，超限时 download_sub.php 返回 HTTP 200 的
+ *    HTML 限流提示（不是 ZIP），需要识别并把站点原话展示给用户。
  */
 
 const BASE_URL = "https://www.avsubtitles.com";
@@ -110,10 +115,138 @@ interface SubtitleRow {
   langCode: string;
 }
 
+/** AVSub 账号的登录状态（供设置页展示；不包含密码）。 */
+export type AvsubAuthState = "guest" | "idle" | "logging-in" | "logged-in" | "failed";
+
+export interface AvsubAuthStatus {
+  state: AvsubAuthState;
+  username?: string;
+  message?: string;
+}
+
+/** 单次下载流程的结果：失败时带回给用户看的可读原因（限流页、403 页等）。 */
+type DownloadAttempt =
+  | { ok: true; value: SubtitleDownload }
+  | { ok: false; message: string };
+
 export class AvSubProvider implements SubtitleProvider {
   readonly id = "avsub";
   readonly name = "AVSub";
-  readonly enabledByDefault = true;
+  /** 默认只开启迅雷字幕和 SubtitleCat；AVSubtitles 需要用户在「设置 → 字幕来源」里手动开启。 */
+  readonly enabledByDefault = false;
+
+  /** 用户填写的可选账号；仅在内存中持有，持久化由应用层设置负责，绝不写入日志。 */
+  private account: { username: string; password: string } | null = null;
+  private authState: AvsubAuthState = "guest";
+  private authMessage: string | null = null;
+  private loginPromise: Promise<void> | null = null;
+
+  /** 应用层在设置加载/修改时同步账号；两项任一为空即视为访客模式。 */
+  setAccount(username: string, password: string): void {
+    const nextUser = username.trim();
+    const next = nextUser && password ? { username: nextUser, password } : null;
+    const same =
+      (this.account?.username ?? "") === (next?.username ?? "") &&
+      (this.account?.password ?? "") === (next?.password ?? "");
+    this.account = next;
+    if (!next) {
+      this.authState = "guest";
+      this.authMessage = null;
+      this.loginPromise = null;
+      return;
+    }
+    if (!same) {
+      this.authState = "idle";
+      this.authMessage = null;
+      this.loginPromise = null;
+    }
+  }
+
+  getAuthStatus(): AvsubAuthStatus {
+    return {
+      state: this.authState,
+      username: this.account?.username,
+      message: this.authMessage ?? undefined,
+    };
+  }
+
+  /**
+   * 立即用已配置的账号登录（设置页「保存并登录」与下载重试都会调用）。
+   * 并发调用共享同一个登录请求；失败抛 PROVIDER_AUTH_FAILED，不泄露密码。
+   */
+  loginNow(): Promise<void> {
+    if (!this.account) {
+      this.authState = "guest";
+      return Promise.reject(new SubtitleError("PROVIDER_AUTH_FAILED", "未填写 AVSub 账号"));
+    }
+    if (this.loginPromise) return this.loginPromise;
+
+    const account = this.account;
+    this.authState = "logging-in";
+    this.authMessage = null;
+    const promise = this.performLogin(account)
+      .then(() => {
+        this.authState = "logged-in";
+        this.authMessage = null;
+        logger.debug("[avsub] 登录成功，后续请求将携带登录会话");
+      })
+      .catch((e) => {
+        const message = e instanceof SubtitleError ? e.message : "AVSub 登录失败";
+        this.authState = "failed";
+        this.authMessage = message;
+        logger.debug(`[avsub] 登录失败：${message}`);
+        throw e instanceof SubtitleError ? e : new SubtitleError("PROVIDER_AUTH_FAILED", "AVSub 登录失败", e);
+      })
+      .finally(() => {
+        this.loginPromise = null;
+      });
+    this.loginPromise = promise;
+    return promise;
+  }
+
+  /** 有账号且尚未登录时自动登录；没有账号直接跳过（访客模式）。 */
+  private async ensureLoggedIn(): Promise<void> {
+    if (!this.account || this.authState === "logged-in") return;
+    await this.loginNow();
+  }
+
+  private async performLogin(account: { username: string; password: string }): Promise<void> {
+    const data = [
+      `inputLogin=${encodeURIComponent(account.username)}`,
+      `inputPassword=${encodeURIComponent(account.password)}`,
+      "remember_me=remember_me",
+      "redirect=",
+    ].join("&");
+    const resp = await gmRequestClient.request<string>({
+      url: `${BASE_URL}/login_do.php`,
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      data,
+      responseType: "text",
+      timeoutMs: 15000,
+      allowedHosts: ALLOWED_HOSTS,
+      retry: 0,
+    });
+
+    let finalPath = "";
+    try {
+      finalPath = new URL(resp.finalUrl).pathname;
+    } catch {
+      // finalUrl 缺失或非法时保持空路径，不按登录页处理。
+    }
+    const body = resp.body ?? "";
+    const wrongCredential = /wrong username or password/i.test(body);
+    const backOnLoginPage = /\/login\.php$/i.test(finalPath) || /name=["']inputPassword["']/i.test(body);
+    if (wrongCredential || backOnLoginPage) {
+      throw new SubtitleError("PROVIDER_AUTH_FAILED", "AVSub 登录失败：账号或密码错误");
+    }
+    // 站点正常页面也会带 Cloudflare 的 challenge-platform 脚本（2026-12 实测登录成功首页含 1 处），
+    // 因此不能用它判断是否被拦截，只认真正的 Cloudflare 验证页标题。
+    const challengePage = /<title>[^<]*just a moment[^<]*<\/title>/i.test(body);
+    if (!/avsubtitles/i.test(body) || challengePage) {
+      throw new SubtitleError("PROVIDER_AUTH_FAILED", "AVSub 登录失败：站点返回了无法识别的响应，请稍后重试");
+    }
+  }
 
   async search(query: SubtitleSearchQuery): Promise<SubtitleSearchResult[]> {
     const keyword = (query.normalizedCode || query.code || "").trim();
@@ -123,6 +256,15 @@ export class AvSubProvider implements SubtitleProvider {
     searchUrl.searchParams.set("search", keyword);
 
     logger.debug(`[avsub] 搜索：${keyword}`);
+
+    // 填写了账号就先用登录态请求；登录失败不阻塞搜索，本次仍按访客展示结果。
+    if (this.account) {
+      try {
+        await this.ensureLoggedIn();
+      } catch (e) {
+        logger.debug("[avsub] 自动登录失败，本次搜索按访客进行", e);
+      }
+    }
 
     try {
       const resp = await gmRequestClient.request<string>({
@@ -194,63 +336,123 @@ export class AvSubProvider implements SubtitleProvider {
 
     logger.debug(`[avsub] 下载字幕：${result.title}`);
 
+    let freshlyLoggedIn = false;
+    if (this.account) {
+      const wasLoggedIn = this.authState === "logged-in";
+      // 下载必须用登录态：登录失败直接抛 PROVIDER_AUTH_FAILED，让用户看到账号/密码问题。
+      await this.ensureLoggedIn();
+      freshlyLoggedIn = !wasLoggedIn;
+    }
+
     try {
-      // 1. 字幕详情页：拿 subid / revid。
-      const detail = await gmRequestClient.request<string>({
-        url: detailUrl.href,
-        method: "GET",
-        responseType: "text",
-        timeoutMs: 15000,
-        signal,
-        allowedHosts: ALLOWED_HOSTS,
-        retry: 1,
-      });
-      const ids = this.parseDownloadIds(detail.body);
-      if (!ids) {
-        throw new SubtitleError("DOWNLOAD_FAILED", "AVSub 详情页未找到下载参数（字幕可能已下架）");
+      const first = await this.downloadOnce(detailUrl, result, signal);
+      if (first.ok) return first.value;
+
+      // 之前依赖的登录会话可能已过期（站点返回 403/网页）：有账号时强制重登再试一次。
+      if (this.account && !freshlyLoggedIn) {
+        logger.debug("[avsub] 下载返回非字幕内容，尝试重新登录后重试一次");
+        await this.loginNow();
+        const second = await this.downloadOnce(detailUrl, result, signal);
+        if (second.ok) return second.value;
+        throw new SubtitleError("DOWNLOAD_FAILED", second.message);
       }
-
-      const query = `subid=${encodeURIComponent(ids.subid)}&revid=${encodeURIComponent(ids.revid)}`;
-
-      // 2. 下载准备页：站点在这里下发会话 Cookie，download_sub.php 缺会话会跳到 error_403.php。
-      //    GM_xmlhttpRequest 与浏览器共享 Cookie 存储，后续请求会自动带上。
-      await gmRequestClient.request<string>({
-        url: `${BASE_URL}/download_page.php?${query}`,
-        method: "GET",
-        responseType: "text",
-        timeoutMs: 15000,
-        signal,
-        allowedHosts: ALLOWED_HOSTS,
-        retry: 1,
-      });
-
-      // 3. 下载 ZIP。
-      const resp = await gmRequestClient.request<ArrayBuffer>({
-        url: `${BASE_URL}/download_sub.php?${query}`,
-        method: "GET",
-        responseType: "arraybuffer",
-        timeoutMs: 30000,
-        signal,
-        maxBytes: MAX_SUBTITLE_BYTES,
-        allowedHosts: ALLOWED_HOSTS,
-        retry: 1,
-      });
-
-      const extracted = await this.extractSubtitle(resp.body, result);
-      if (!extracted) {
-        throw new SubtitleError("DOWNLOAD_FAILED", "AVSub 返回的不是有效字幕文件");
-      }
-
-      const checksum = await computeChecksum(extracted.bytes);
-      return {
-        bytes: extracted.bytes,
-        fileName: extracted.fileName,
-        checksum,
-      };
+      throw new SubtitleError("DOWNLOAD_FAILED", first.message);
     } catch (e) {
       if (e instanceof SubtitleError) throw e;
       throw new SubtitleError("DOWNLOAD_FAILED", "AVSub 字幕下载失败", e);
     }
+  }
+
+  /** 单次下载：详情页取 subid/revid → download_page 建会话 → download_sub 取 ZIP → 解包。 */
+  private async downloadOnce(
+    detailUrl: URL,
+    result: SubtitleSearchResult,
+    signal?: AbortSignal,
+  ): Promise<DownloadAttempt> {
+    // 1. 字幕详情页：拿 subid / revid。
+    const detail = await gmRequestClient.request<string>({
+      url: detailUrl.href,
+      method: "GET",
+      responseType: "text",
+      timeoutMs: 15000,
+      signal,
+      allowedHosts: ALLOWED_HOSTS,
+      retry: 1,
+    });
+    const ids = this.parseDownloadIds(detail.body);
+    if (!ids) {
+      throw new SubtitleError("DOWNLOAD_FAILED", "AVSub 详情页未找到下载参数（字幕可能已下架）");
+    }
+
+    const query = `subid=${encodeURIComponent(ids.subid)}&revid=${encodeURIComponent(ids.revid)}`;
+
+    // 2. 下载准备页：站点在这里下发会话 Cookie，download_sub.php 缺会话会跳到 error_403.php。
+    //    GM_xmlhttpRequest 与浏览器共享 Cookie 存储，后续请求会自动带上。
+    await gmRequestClient.request<string>({
+      url: `${BASE_URL}/download_page.php?${query}`,
+      method: "GET",
+      responseType: "text",
+      timeoutMs: 15000,
+      signal,
+      allowedHosts: ALLOWED_HOSTS,
+      retry: 1,
+    });
+
+    // 3. 下载 ZIP。
+    const resp = await gmRequestClient.request<ArrayBuffer>({
+      url: `${BASE_URL}/download_sub.php?${query}`,
+      method: "GET",
+      responseType: "arraybuffer",
+      timeoutMs: 30000,
+      signal,
+      maxBytes: MAX_SUBTITLE_BYTES,
+      allowedHosts: ALLOWED_HOSTS,
+      retry: 1,
+    });
+
+    const extracted = await this.extractSubtitle(resp.body, result);
+    if (!extracted) {
+      return {ok: false, message: this.describeInvalidPayload(resp.body, resp.finalUrl)};
+    }
+
+    const checksum = await computeChecksum(extracted.bytes);
+    return {
+      ok: true,
+      value: {
+        bytes: extracted.bytes,
+        fileName: extracted.fileName,
+        checksum,
+      },
+    };
+  }
+
+  /**
+   * 站点在下载受限/会话失效/被拦截时会返回 HTTP 200 的 HTML 页面而不是 ZIP。
+   * 直接把站点原话或明确原因交给用户，避免再笼统地说「不是有效字幕文件」。
+   */
+  private describeInvalidPayload(body: ArrayBuffer, finalUrl: string): string {
+    const head = new TextDecoder("utf-8").decode(new Uint8Array(body, 0, Math.min(body.byteLength, 4096)));
+    const looksHtml = /<(!doctype|html|body|div|p|br|script)\b/i.test(head);
+    const text = head
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (/download limit/i.test(text) || /cannot download more than/i.test(text)) {
+      return `AVSub 下载受限：${text.slice(0, 180)}`;
+    }
+    if (/\/error_403\.php/i.test(finalUrl) || /\b403\b/.test(text)) {
+      return "AVSub 下载被拒绝（403）：会话校验失败，请重试，或在「设置 → AVSub 账号」填写账号后重新下载";
+    }
+    if (looksHtml && text) {
+      return `AVSub 返回的是网页而不是字幕文件：${text.slice(0, 120)}`;
+    }
+    if (body.byteLength === 0) {
+      return "AVSub 返回了空响应，未下载到字幕文件";
+    }
+    return "AVSub 返回的不是有效字幕文件";
   }
 
   // ---------------------------------------------------------------- 搜索解析

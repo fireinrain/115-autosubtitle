@@ -41,6 +41,11 @@ export default defineConfig({
           "subtitle.v.geilijiasu.com",
           "www.subtitlecat.com",
           "www.avsubtitles.com",
+          // 115 自动上传：目录查询 / 上传信息 / 初始化 / OSS 直传（实测 2026-12-29）
+          "webapi.115.com",
+          "proapi.115.com",
+          "uplb.115.com",
+          "fhnfile.oss-cn-shenzhen.aliyuncs.com",
         ],
       },
       build: {

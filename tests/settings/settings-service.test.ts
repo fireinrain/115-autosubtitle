@@ -15,6 +15,14 @@ describe("DEFAULT_SETTINGS", () => {
         expect(DEFAULT_SETTINGS.autoSearch).toBe(true);
         expect(DEFAULT_SETTINGS.autoLoadCachedSubtitle).toBe(true);
     });
+
+    it("AVSub 账号默认为空（访客模式）", () => {
+        expect(DEFAULT_SETTINGS.accounts.avsub).toEqual({username: "", password: ""});
+    });
+
+    it("自动上传字幕到 115 默认关闭（当前目录与同番号目录都不开启）", () => {
+        expect(DEFAULT_SETTINGS.upload).toEqual({enabled: false, uploadAllSameCode: false});
+    });
 });
 
 describe("SettingsService", () => {
@@ -100,6 +108,80 @@ describe("SettingsService", () => {
         const loaded = await service.load();
         expect(loaded.autoSearch).toBe(false);
     });
+
+  it("旧配置没有 accounts 时 load 补全空的 AVSub 账号", async () => {
+    const store = (globalThis as any).__gmStore as Map<string, unknown>;
+    store.set("115-subtitle-assistant-settings", {enabled: true});
+
+    const loaded = await new SettingsService().load();
+    expect(loaded.accounts.avsub).toEqual({username: "", password: ""});
+  });
+
+  it("accounts 嵌套字段合并默认值：只存用户名时密码补空，存了账号密码则完整保留", async () => {
+    const store = (globalThis as any).__gmStore as Map<string, unknown>;
+    store.set("115-subtitle-assistant-settings", {accounts: {avsub: {username: "user@example.com"}}});
+    const partial = await new SettingsService().load();
+    expect(partial.accounts.avsub).toEqual({username: "user@example.com", password: ""});
+
+    store.clear();
+    store.set("115-subtitle-assistant-settings", {
+        accounts: {avsub: {username: "user@example.com", password: "secret"}},
+    });
+    const full = await new SettingsService().load();
+    expect(full.accounts.avsub).toEqual({username: "user@example.com", password: "secret"});
+  });
+
+  it("update 可以用 accounts.avsub 持久化与清除账号", async () => {
+    const service = new SettingsService();
+    const saved = await service.update({
+      accounts: {...DEFAULT_SETTINGS.accounts, avsub: {username: "user@example.com", password: "pw"}},
+    });
+    expect(saved.accounts.avsub).toEqual({username: "user@example.com", password: "pw"});
+
+    const reloaded = await new SettingsService().load();
+    expect(reloaded.accounts.avsub.username).toBe("user@example.com");
+
+    await service.update({
+      accounts: {...saved.accounts, avsub: {username: "", password: ""}},
+    });
+    const cleared = await new SettingsService().load();
+    expect(cleared.accounts.avsub).toEqual({username: "", password: ""});
+  });
+
+  it("旧配置没有 upload 时补默认关闭；两个开关只认显式 true", async () => {
+    const store = (globalThis as any).__gmStore as Map<string, unknown>;
+    store.set("115-subtitle-assistant-settings", {enabled: true});
+    const legacy = await new SettingsService().load();
+    expect(legacy.upload).toEqual({enabled: false, uploadAllSameCode: false});
+
+    store.clear();
+    store.set("115-subtitle-assistant-settings", {
+      upload: {enabled: true, uploadAllSameCode: "yes"},
+    });
+    const partial = await new SettingsService().load();
+    expect(partial.upload).toEqual({enabled: true, uploadAllSameCode: false});
+
+    store.clear();
+    store.set("115-subtitle-assistant-settings", {
+      upload: {enabled: true, uploadAllSameCode: true},
+    });
+    const full = await new SettingsService().load();
+    expect(full.upload).toEqual({enabled: true, uploadAllSameCode: true});
+  });
+
+  it("update 可以持久化自动上传设置", async () => {
+    const service = new SettingsService();
+    const saved = await service.update({
+      upload: {enabled: true, uploadAllSameCode: true},
+    });
+    expect(saved.upload).toEqual({enabled: true, uploadAllSameCode: true});
+
+    const reloaded = await new SettingsService().load();
+    expect(reloaded.upload).toEqual({enabled: true, uploadAllSameCode: true});
+
+    const patched = await service.update({upload: {...saved.upload, uploadAllSameCode: false}});
+    expect(patched.upload).toEqual({enabled: true, uploadAllSameCode: false});
+  });
 
   it("缓存避免重复读取", async () => {
     const service = new SettingsService();

@@ -18,6 +18,8 @@ export interface ProviderState {
 }
 
 export interface SearchProgress {
+  /** 本次搜索使用的番号；结果展示时用于按番号过滤字幕标题（缺省时不过滤）。 */
+  code?: string;
   providerStates: Record<string, ProviderState>;
   results: SubtitleSearchResult[];
   done: boolean;

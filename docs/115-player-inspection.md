@@ -128,8 +128,12 @@
 - overlay 宿主使用 video 的直接父容器（`position: relative`），与 video 显示区域一致。
 - 字幕按钮定位：先按 `<button>字幕</button>` 文本匹配；文本变化时回退到 `aria-label` / `title`
   包含「字幕」或 `subtitle` 的可见按钮。找不到时只记录一次控制栏按钮摘要，避免每秒刷日志。
-- CC 按钮插在原生「字幕」按钮的父容器之后，复用「倍速」按钮的样式：
+- CC 按钮插在原生「字幕」按钮之后，复用「倍速」按钮的样式：
   `p-1 text-sm whitespace-nowrap transition-colors text-white hover:text-blue-400`。
+- 2026-12-29 实测 DOM：`div.flex.items-center.gap-4` 同时包含 字幕 / 1080P / 倍速 / 截图 / 迷你播放器 / 画面调整 / 全屏 / 关闭，
+  原生「字幕」是该分组的直接子 `<button aria-haspopup="dialog">`（不再是单独的 `<div class="relative">` 包裹）。
+  因此插入锚点按父节点是否只含这一个可交互控件判定：是则插在父包裹层之后，否则插在「字幕」按钮本身之后
+  （`resolveModernControlItem`）；若直接取 `button.parentElement` 会把 CC 插到整组控件的末尾。
 - 播放列表切换会**替换 video 元素**（旧站是复用同一个元素），因此媒体事件监听挂在
   `document` 捕获阶段，不能只绑定首次发现的 video。
 - 「网页全屏」时播放器根容器扩展到整个视口，CC 按钮和 overlay 都会保留；退出后恢复。
@@ -139,13 +143,13 @@
 
 ### 7.1 跨播放域名缓存元数据实测（2026-11-03）
 
-- `115vod.com` 的 3 条缓存索引在 `115.com` 缓存 Tab 中显示为「其他播放域名 3 条 / 214.7KB」。
+- `115vod.com` 的 3 条缓存索引在 `115.com` 缓存 Tab 的概况中计入「其他播放域名 3 条 / 214.7KB」，当前视频的其他域名缓存则在「字幕」Tab 里折叠展示。
 - 同一 DVAJ 视频在 `115.com` 打开时，远程列表正确显示 `115vod.com` 的记录；本地导入记录标记为不可恢复。
 - 在 `115vod.com` 使用一条带 `sourceResult` 的在线字幕后，`115.com` 重新加载同一视频会先提示
   「正在从 115vod.com 恢复缓存字幕…」，约 1.8s 后恢复成功。
 - 恢复记录使用强 `videoKey`（`id:biym1swqjygpd8s12|dur:7216`），不会写成只有 fileId 的弱 key。
 - 只同步元数据和在线来源快照，不复制 Blob/Cues。v0.3.0 起使用 `GM_addValueChangeListener` 做跨页面
-  事件推送；GM API 不可用时保留面板打开时的 15s 轮询。缓存页提供「刷新同步索引」按钮，可手动重新发布并读取。
+  事件推送；GM API 不可用时保留面板打开时的 15s 轮询。设置页「跨播放域名同步」提供「刷新同步索引」按钮，可手动重新发布并读取。
 - 旧缓存可通过「补齐来源信息」按钮按 `providerId + sourceId` 精确回填下载信息；不会按标题猜测。
 
 ## 8. 已知限制

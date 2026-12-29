@@ -22,6 +22,8 @@ export class SubtitleSearchEngine {
     callbacks?: SearchCallbacks,
   ): Promise<SubtitleSearchResult[]> {
       const allProviders = providerManager.getEnabled(settings).filter((p) => p.id !== "local");
+      // 带进进度对象，面板展示时据此按番号过滤字幕标题与数量。
+      const code = (query.normalizedCode || query.code || "").trim();
       const now = Date.now();
       const providers = allProviders.filter(
           (provider) => query.force || (this.providerCooldownUntil.get(provider.id) ?? 0) <= now,
@@ -55,7 +57,7 @@ export class SubtitleSearchEngine {
 
     const promises = providers.map(async (provider) => {
       providerStates[provider.id].status = "searching";
-      callbacks?.onProgress?.({ providerStates: { ...providerStates }, results: allResults, done: false });
+      callbacks?.onProgress?.({ code, providerStates: { ...providerStates }, results: allResults, done: false });
 
       try {
         const result = await Promise.race([
@@ -94,12 +96,12 @@ export class SubtitleSearchEngine {
         }
       }
 
-      callbacks?.onProgress?.({ providerStates: { ...providerStates }, results: allResults, done: false });
+      callbacks?.onProgress?.({ code, providerStates: { ...providerStates }, results: allResults, done: false });
     });
 
     await Promise.allSettled(promises);
 
-    callbacks?.onProgress?.({ providerStates, results: allResults, done: true });
+    callbacks?.onProgress?.({ code, providerStates, results: allResults, done: true });
     return allResults;
   }
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         115 AutoSubtitle
 // @namespace    https://greasyfork.org/zh-CN/scripts/603548
-// @version      0.3.5
+// @version      0.3.6
 // @author       fireinrain
 // @description  115 网盘 / 115 视频播放器字幕助手。支持按番号 / 文件名自动搜索在线字幕，自建字幕叠加层显示，本地 IndexedDB 缓存，多字幕源（迅雷字幕、SubtitleCat、AVSub）并行搜索，结果按来源分 Tab 查看。
 // @license      MIT License
@@ -12,6 +12,10 @@
 // @connect      subtitle.v.geilijiasu.com
 // @connect      www.subtitlecat.com
 // @connect      www.avsubtitles.com
+// @connect      webapi.115.com
+// @connect      proapi.115.com
+// @connect      uplb.115.com
+// @connect      fhnfile.oss-cn-shenzhen.aliyuncs.com
 // @grant        GM_addStyle
 // @grant        GM_addValueChangeListener
 // @grant        GM_getValue
@@ -410,6 +414,52 @@
 		if (/[;{}<>]/.test(value)) return DEFAULT_SUBTITLE_FONT;
 		return value.slice(0, 300);
 	}
+	function buildSubtitleCss(style, options = {}) {
+		const scale = options.scale ?? 1;
+		const positioning = options.positioning === true;
+		const stage = options.stageClass ?? "subtitle-stage";
+		const line = options.lineClass ?? "subtitle-line";
+		const px = (value) => `${Math.round(value * scale * 100) / 100}px`;
+		return `
+      .${stage} {
+        position: absolute;
+        left: ${style.xPercent}%;
+        top: ${style.yPercent}%;
+        transform: translate(-50%, -50%);
+        max-width: ${style.maxWidthPercent}%;
+        width: max-content;
+        text-align: center;
+        pointer-events: ${positioning ? "auto" : "none"};
+        cursor: ${positioning ? "move" : "default"};
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .${line} {
+        /* 字幕用中文字幕字体栈，避免中文回退到西文字体后字形发虚、字重不统一。 */
+        font-family: ${normalizeFontFamily(style.fontFamily)};
+        font-size: ${px(style.fontSize)};
+        font-weight: ${style.fontWeight};
+        color: ${style.color};
+        line-height: ${style.lineHeight};
+        letter-spacing: 0.02em;
+        white-space: pre-wrap;
+        text-shadow: ${style.shadow ? `0 ${px(2)} ${px(4)} rgba(0,0,0,0.85), 0 0 ${px(8)} rgba(0,0,0,0.55)` : "none"};
+        -webkit-text-stroke: ${px(style.outlineWidth)} ${style.outlineColor};
+        paint-order: stroke fill;
+        background-color: ${style.backgroundOpacity > 0 ? hexToRgba(style.backgroundColor, style.backgroundOpacity / 100) : "transparent"};
+        padding: ${style.backgroundOpacity > 0 ? `${px(4)} ${px(8)}` : "0"};
+        border-radius: ${px(4)};
+      }
+      .${line} .seg-bold { font-weight: 700; }
+      .${line} .seg-italic { font-style: italic; }
+      .${line} .seg-underline { text-decoration: underline; }
+  `;
+	}
+	function hexToRgba(hex, alpha) {
+		const h = hex.replace("#", "");
+		return `rgba(${parseInt(h.substring(0, 2), 16)}, ${parseInt(h.substring(2, 4), 16)}, ${parseInt(h.substring(4, 6), 16)}, ${alpha})`;
+	}
 	var Logger = class {
 		enabled = false;
 		prefix = "[115Sub]";
@@ -511,42 +561,7 @@
 		}
 		applyStyle() {
 			if (!this.styleEl || !this.currentStyle || !this.stage) return;
-			const s = this.currentStyle;
-			this.styleEl.textContent = `
-      .subtitle-stage {
-        position: absolute;
-        left: ${s.xPercent}%;
-        top: ${s.yPercent}%;
-        transform: translate(-50%, -50%);
-        max-width: ${s.maxWidthPercent}%;
-        width: max-content;
-        text-align: center;
-        pointer-events: ${this.positioning ? "auto" : "none"};
-        cursor: ${this.positioning ? "move" : "default"};
-        touch-action: none;
-        user-select: none;
-        -webkit-user-select: none;
-      }
-      .subtitle-line {
-        /* 字幕用中文字幕字体栈，避免中文回退到西文字体后字形发虚、字重不统一。 */
-        font-family: ${normalizeFontFamily(s.fontFamily)};
-        font-size: ${s.fontSize}px;
-        font-weight: ${s.fontWeight};
-        color: ${s.color};
-        line-height: ${s.lineHeight};
-        letter-spacing: 0.02em;
-        white-space: pre-wrap;
-        text-shadow: ${s.shadow ? `0 2px 4px rgba(0,0,0,0.85), 0 0 8px rgba(0,0,0,0.55)` : "none"};
-        -webkit-text-stroke: ${s.outlineWidth}px ${s.outlineColor};
-        paint-order: stroke fill;
-        background-color: ${s.backgroundOpacity > 0 ? hexToRgba(s.backgroundColor, s.backgroundOpacity / 100) : "transparent"};
-        padding: ${s.backgroundOpacity > 0 ? "4px 8px" : "0"};
-        border-radius: 4px;
-      }
-      .seg-bold { font-weight: 700; }
-      .seg-italic { font-style: italic; }
-      .seg-underline { text-decoration: underline; }
-    `;
+			this.styleEl.textContent = buildSubtitleCss(this.currentStyle, { positioning: this.positioning });
 		}
 		render() {
 			if (!this.stage || !this.visible) return;
@@ -622,10 +637,6 @@
 	};
 	function clampPercent(value, min, max) {
 		return Math.min(max, Math.max(min, value));
-	}
-	function hexToRgba(hex, alpha) {
-		const h = hex.replace("#", "");
-		return `rgba(${parseInt(h.substring(0, 2), 16)}, ${parseInt(h.substring(2, 4), 16)}, ${parseInt(h.substring(4, 6), 16)}, ${alpha})`;
 	}
 	function toSubtitleMeta(record) {
 		return {
@@ -722,7 +733,7 @@
 	function isSubtitleError(error) {
 		return error instanceof SubtitleError;
 	}
-	function normalizeCode$1(code) {
+	function normalizeSubtitleCode(code) {
 		return code.trim().toUpperCase().replace(/\s+/g, "");
 	}
 	var SubtitleRepository = class {
@@ -799,7 +810,7 @@
 			const all = await this.getAll();
 			const groups = new Map();
 			for (const record of all) {
-				const key = normalizeCode$1(record.code ?? "");
+				const key = normalizeSubtitleCode(record.code ?? "");
 				if (!key) continue;
 				const list = groups.get(key);
 				if (list) list.push(record);
@@ -853,12 +864,12 @@
 			};
 		}
 		async replaceByCode(code, keepId) {
-			const key = normalizeCode$1(code);
+			const key = normalizeSubtitleCode(code);
 			if (!key) return { removed: 0 };
 			const all = await this.getAll();
 			const keep = all.find((r) => r.id === keepId);
 			if (!keep) return { removed: 0 };
-			const removed = all.filter((r) => r.id !== keepId && normalizeCode$1(r.code ?? "") === key);
+			const removed = all.filter((r) => r.id !== keepId && normalizeSubtitleCode(r.code ?? "") === key);
 			if (removed.length === 0) return { removed: 0 };
 			const removedIds = new Set(removed.map((r) => r.id));
 			const { tx, stores } = await database.transaction([
@@ -1923,13 +1934,106 @@
 	var AvSubProvider = class {
 		id = "avsub";
 		name = "AVSub";
-		enabledByDefault = true;
+		enabledByDefault = false;
+		account = null;
+		authState = "guest";
+		authMessage = null;
+		loginPromise = null;
+		setAccount(username, password) {
+			const nextUser = username.trim();
+			const next = nextUser && password ? {
+				username: nextUser,
+				password
+			} : null;
+			const same = (this.account?.username ?? "") === (next?.username ?? "") && (this.account?.password ?? "") === (next?.password ?? "");
+			this.account = next;
+			if (!next) {
+				this.authState = "guest";
+				this.authMessage = null;
+				this.loginPromise = null;
+				return;
+			}
+			if (!same) {
+				this.authState = "idle";
+				this.authMessage = null;
+				this.loginPromise = null;
+			}
+		}
+		getAuthStatus() {
+			return {
+				state: this.authState,
+				username: this.account?.username,
+				message: this.authMessage ?? void 0
+			};
+		}
+		loginNow() {
+			if (!this.account) {
+				this.authState = "guest";
+				return Promise.reject(new SubtitleError("PROVIDER_AUTH_FAILED", "未填写 AVSub 账号"));
+			}
+			if (this.loginPromise) return this.loginPromise;
+			const account = this.account;
+			this.authState = "logging-in";
+			this.authMessage = null;
+			const promise = this.performLogin(account).then(() => {
+				this.authState = "logged-in";
+				this.authMessage = null;
+				logger.debug("[avsub] 登录成功，后续请求将携带登录会话");
+			}).catch((e) => {
+				const message = e instanceof SubtitleError ? e.message : "AVSub 登录失败";
+				this.authState = "failed";
+				this.authMessage = message;
+				logger.debug(`[avsub] 登录失败：${message}`);
+				throw e instanceof SubtitleError ? e : new SubtitleError("PROVIDER_AUTH_FAILED", "AVSub 登录失败", e);
+			}).finally(() => {
+				this.loginPromise = null;
+			});
+			this.loginPromise = promise;
+			return promise;
+		}
+		async ensureLoggedIn() {
+			if (!this.account || this.authState === "logged-in") return;
+			await this.loginNow();
+		}
+		async performLogin(account) {
+			const data = [
+				`inputLogin=${encodeURIComponent(account.username)}`,
+				`inputPassword=${encodeURIComponent(account.password)}`,
+				"remember_me=remember_me",
+				"redirect="
+			].join("&");
+			const resp = await gmRequestClient.request({
+				url: `${BASE_URL}/login_do.php`,
+				method: "POST",
+				headers: { "Content-Type": "application/x-www-form-urlencoded" },
+				data,
+				responseType: "text",
+				timeoutMs: 15e3,
+				allowedHosts: ALLOWED_HOSTS,
+				retry: 0
+			});
+			let finalPath = "";
+			try {
+				finalPath = new URL(resp.finalUrl).pathname;
+			} catch {}
+			const body = resp.body ?? "";
+			const wrongCredential = /wrong username or password/i.test(body);
+			const backOnLoginPage = /\/login\.php$/i.test(finalPath) || /name=["']inputPassword["']/i.test(body);
+			if (wrongCredential || backOnLoginPage) throw new SubtitleError("PROVIDER_AUTH_FAILED", "AVSub 登录失败：账号或密码错误");
+			const challengePage = /<title>[^<]*just a moment[^<]*<\/title>/i.test(body);
+			if (!/avsubtitles/i.test(body) || challengePage) throw new SubtitleError("PROVIDER_AUTH_FAILED", "AVSub 登录失败：站点返回了无法识别的响应，请稍后重试");
+		}
 		async search(query) {
 			const keyword = (query.normalizedCode || query.code || "").trim();
 			if (!keyword) return [];
 			const searchUrl = new URL("/search_results.php", BASE_URL);
 			searchUrl.searchParams.set("search", keyword);
 			logger.debug(`[avsub] 搜索：${keyword}`);
+			if (this.account) try {
+				await this.ensureLoggedIn();
+			} catch (e) {
+				logger.debug("[avsub] 自动登录失败，本次搜索按访客进行", e);
+			}
 			try {
 				const resp = await gmRequestClient.request({
 					url: searchUrl.toString(),
@@ -1983,50 +2087,84 @@
 			}
 			if (detailUrl.protocol !== "https:" || !ALLOWED_HOSTS.includes(detailUrl.hostname) || !/^\/movie[^/]+\/[^/]+\/subtitles\/[^/]+\/\d+\/?$/.test(detailUrl.pathname)) throw new SubtitleError("DOWNLOAD_FAILED", "AVSub 下载地址不合法");
 			logger.debug(`[avsub] 下载字幕：${result.title}`);
+			let freshlyLoggedIn = false;
+			if (this.account) {
+				const wasLoggedIn = this.authState === "logged-in";
+				await this.ensureLoggedIn();
+				freshlyLoggedIn = !wasLoggedIn;
+			}
 			try {
-				const detail = await gmRequestClient.request({
-					url: detailUrl.href,
-					method: "GET",
-					responseType: "text",
-					timeoutMs: 15e3,
-					signal,
-					allowedHosts: ALLOWED_HOSTS,
-					retry: 1
-				});
-				const ids = this.parseDownloadIds(detail.body);
-				if (!ids) throw new SubtitleError("DOWNLOAD_FAILED", "AVSub 详情页未找到下载参数（字幕可能已下架）");
-				const query = `subid=${encodeURIComponent(ids.subid)}&revid=${encodeURIComponent(ids.revid)}`;
-				await gmRequestClient.request({
-					url: `${BASE_URL}/download_page.php?${query}`,
-					method: "GET",
-					responseType: "text",
-					timeoutMs: 15e3,
-					signal,
-					allowedHosts: ALLOWED_HOSTS,
-					retry: 1
-				});
-				const resp = await gmRequestClient.request({
-					url: `${BASE_URL}/download_sub.php?${query}`,
-					method: "GET",
-					responseType: "arraybuffer",
-					timeoutMs: 3e4,
-					signal,
-					maxBytes: MAX_SUBTITLE_BYTES,
-					allowedHosts: ALLOWED_HOSTS,
-					retry: 1
-				});
-				const extracted = await this.extractSubtitle(resp.body, result);
-				if (!extracted) throw new SubtitleError("DOWNLOAD_FAILED", "AVSub 返回的不是有效字幕文件");
-				const checksum = await computeChecksum(extracted.bytes);
-				return {
-					bytes: extracted.bytes,
-					fileName: extracted.fileName,
-					checksum
-				};
+				const first = await this.downloadOnce(detailUrl, result, signal);
+				if (first.ok) return first.value;
+				if (this.account && !freshlyLoggedIn) {
+					logger.debug("[avsub] 下载返回非字幕内容，尝试重新登录后重试一次");
+					await this.loginNow();
+					const second = await this.downloadOnce(detailUrl, result, signal);
+					if (second.ok) return second.value;
+					throw new SubtitleError("DOWNLOAD_FAILED", second.message);
+				}
+				throw new SubtitleError("DOWNLOAD_FAILED", first.message);
 			} catch (e) {
 				if (e instanceof SubtitleError) throw e;
 				throw new SubtitleError("DOWNLOAD_FAILED", "AVSub 字幕下载失败", e);
 			}
+		}
+		async downloadOnce(detailUrl, result, signal) {
+			const detail = await gmRequestClient.request({
+				url: detailUrl.href,
+				method: "GET",
+				responseType: "text",
+				timeoutMs: 15e3,
+				signal,
+				allowedHosts: ALLOWED_HOSTS,
+				retry: 1
+			});
+			const ids = this.parseDownloadIds(detail.body);
+			if (!ids) throw new SubtitleError("DOWNLOAD_FAILED", "AVSub 详情页未找到下载参数（字幕可能已下架）");
+			const query = `subid=${encodeURIComponent(ids.subid)}&revid=${encodeURIComponent(ids.revid)}`;
+			await gmRequestClient.request({
+				url: `${BASE_URL}/download_page.php?${query}`,
+				method: "GET",
+				responseType: "text",
+				timeoutMs: 15e3,
+				signal,
+				allowedHosts: ALLOWED_HOSTS,
+				retry: 1
+			});
+			const resp = await gmRequestClient.request({
+				url: `${BASE_URL}/download_sub.php?${query}`,
+				method: "GET",
+				responseType: "arraybuffer",
+				timeoutMs: 3e4,
+				signal,
+				maxBytes: MAX_SUBTITLE_BYTES,
+				allowedHosts: ALLOWED_HOSTS,
+				retry: 1
+			});
+			const extracted = await this.extractSubtitle(resp.body, result);
+			if (!extracted) return {
+				ok: false,
+				message: this.describeInvalidPayload(resp.body, resp.finalUrl)
+			};
+			const checksum = await computeChecksum(extracted.bytes);
+			return {
+				ok: true,
+				value: {
+					bytes: extracted.bytes,
+					fileName: extracted.fileName,
+					checksum
+				}
+			};
+		}
+		describeInvalidPayload(body, finalUrl) {
+			const head = new TextDecoder("utf-8").decode(new Uint8Array(body, 0, Math.min(body.byteLength, 4096)));
+			const looksHtml = /<(!doctype|html|body|div|p|br|script)\b/i.test(head);
+			const text = head.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+			if (/download limit/i.test(text) || /cannot download more than/i.test(text)) return `AVSub 下载受限：${text.slice(0, 180)}`;
+			if (/\/error_403\.php/i.test(finalUrl) || /\b403\b/.test(text)) return "AVSub 下载被拒绝（403）：会话校验失败，请重试，或在「设置 → AVSub 账号」填写账号后重新下载";
+			if (looksHtml && text) return `AVSub 返回的是网页而不是字幕文件：${text.slice(0, 120)}`;
+			if (body.byteLength === 0) return "AVSub 返回了空响应，未下载到字幕文件";
+			return "AVSub 返回的不是有效字幕文件";
 		}
 		parseMovieCards(html, keyword) {
 			const doc = new DOMParser().parseFromString(html, "text/html");
@@ -2299,6 +2437,22 @@
 		}
 	};
 	var providerManager = new ProviderManager();
+	function buildCodeGreedyPattern(code) {
+		const parts = code.trim().toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+		if (parts.length === 0) return null;
+		const core = parts.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\s._-]*");
+		return new RegExp(`(^|[^A-Z0-9])${core}(?!\\d)`, "i");
+	}
+	function matchesCodeInTitle(title, code) {
+		const pattern = buildCodeGreedyPattern(code);
+		if (!pattern) return false;
+		return pattern.test(title);
+	}
+	function filterResultsByCode(results, code) {
+		const pattern = buildCodeGreedyPattern(code ?? "");
+		if (!pattern) return results;
+		return results.filter((result) => pattern.test(result.title ?? ""));
+	}
 	var BOM_UTF8 = [
 		239,
 		187,
@@ -2393,6 +2547,8 @@
 	function pad$1(value, length) {
 		return String(value).padStart(length, "0");
 	}
+	var STYLE_PREVIEW_SCALE = .4;
+	var STYLE_PREVIEW_SAMPLE = "这是一行中文字幕预览\n第二行：拖动下方滑块查看效果";
 	var TABS = [
 		{
 			id: "subs",
@@ -2400,15 +2556,15 @@
 		},
 		{
 			id: "style",
-			label: "样式"
-		},
-		{
-			id: "sync",
-			label: "同步"
+			label: "外观"
 		},
 		{
 			id: "cache",
 			label: "缓存"
+		},
+		{
+			id: "settings",
+			label: "设置"
 		}
 	];
 	var PANEL_CSS = `
@@ -2494,6 +2650,50 @@
     margin-bottom: 8px; font-size: 11px; font-weight: 600; letter-spacing: .06em;
     color: var(--text-3);
   }
+  .remote-group { margin-top: 12px; }
+  .remote-summary {
+    display: flex; align-items: center; gap: 6px; padding: 4px 0;
+    list-style: none; cursor: pointer; user-select: none;
+    font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--text-3);
+    transition: color .15s;
+  }
+  .remote-summary::-webkit-details-marker { display: none; }
+  .remote-summary::before {
+    content: "▸"; display: inline-block; font-size: 10px; line-height: 1;
+    transition: transform .12s;
+  }
+  .remote-group[open] .remote-summary::before { transform: rotate(90deg); }
+  .remote-summary:hover { color: var(--text-2); }
+  .remote-summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+  .remote-group > .info { margin-top: 6px; }
+  .cache-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .cache-select-all {
+    display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
+    font-size: 12px; color: var(--text-2); cursor: pointer; user-select: none;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .cache-check {
+    -webkit-appearance: none; appearance: none; position: relative;
+    width: 14px; height: 14px; margin: 0; flex: 0 0 14px;
+    background: var(--ink-1); border: 1px solid var(--rule-strong); border-radius: 4px;
+    cursor: pointer; transition: background .12s, border-color .12s;
+  }
+  .cache-check:hover { border-color: var(--amber-line); }
+  .cache-check:checked { background: var(--amber); border-color: var(--amber); }
+  .cache-check:checked::after {
+    content: ""; position: absolute; left: 4px; top: 1px;
+    width: 4px; height: 8px; border: solid #1c1509; border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+  }
+  .cache-check:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+  .cache-check:indeterminate { background: var(--amber-dim); border-color: var(--amber); }
+  .cache-check:indeterminate::after {
+    content: ""; position: absolute; left: 2.5px; top: 5px; width: 7px; height: 1.5px;
+    background: var(--amber);
+  }
+  .cache-result { padding-left: 6px; padding-right: 4px; }
+  .cache-result .result-title-wrap { max-width: 42%; }
+  .cache-result .result-meta { padding-left: 22px; }
   .source-tabs { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: -2px 0 10px; }
   .source-tab {
     position: relative; flex: none; padding: 3px 0 6px;
@@ -2657,6 +2857,27 @@
   .preview-line:empty { border-bottom: none; padding: 0; height: 8px; }
   .preview-time { color: var(--text-3); font-variant-numeric: tabular-nums; }
   .preview-text { color: var(--text-1); }
+  /* 外观页顶部固定的实时预览：滚动调整下方滑块时仍能看到字幕效果。 */
+  .style-preview-wrap {
+    position: sticky; top: -14px; z-index: 3;
+    margin: -14px -14px 14px; padding: 10px 14px 12px;
+    background: var(--ink-0); border-bottom: 1px solid var(--rule);
+  }
+  .style-preview-head {
+    display: flex; align-items: baseline; justify-content: space-between;
+    margin-bottom: 6px;
+  }
+  .style-preview-head .section-title { margin-bottom: 0; }
+  .style-preview-hint { font-size: 11px; color: var(--text-3); }
+  .style-preview {
+    position: relative; width: 320px; max-width: 100%; aspect-ratio: 16 / 9;
+    margin: 0 auto; border-radius: 8px; overflow: hidden;
+    border: 1px solid var(--rule);
+    background:
+      radial-gradient(120% 90% at 28% 18%, rgba(255, 255, 255, .16), rgba(255, 255, 255, 0) 55%),
+      linear-gradient(160deg, #3a414b 0%, #262a31 45%, #14161a 100%);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .35), 0 6px 18px rgba(0, 0, 0, .35);
+  }
   @media (max-width: 520px) {
     .tabs { gap: 16px; }
     .result-head { flex-wrap: wrap; }
@@ -2698,6 +2919,9 @@
 		currentSubtitle = null;
 		currentSubtitleId = null;
 		cachedSubtitles = [];
+		allCachedSubtitles = [];
+		selectedCacheIds = new Set();
+		sameCodeSubtitles = [];
 		remoteSubtitles = [];
 		remoteSummary = {
 			count: 0,
@@ -2717,6 +2941,8 @@
 		lastFocusedElement = null;
 		renderScheduled = false;
 		positioning = false;
+		stylePreviewStyleEl = null;
+		stylePreviewPatch = null;
 		playerRoot = null;
 		playerBarObserver = null;
 		scheduleNativeToggle = throttle(() => this.ensureNativeToggle(), 100);
@@ -2760,7 +2986,10 @@
 			if (this.visible) this.positionPanel();
 		};
 		setIdentity(identity) {
-			if (this.identity?.videoKey !== identity?.videoKey) this.codeDraft = null;
+			if (this.identity?.videoKey !== identity?.videoKey) {
+				this.codeDraft = null;
+				this.sameCodeSubtitles = [];
+			}
 			this.identity = identity;
 			this.requestRender(["subs"]);
 		}
@@ -2780,6 +3009,16 @@
 		setCachedSubtitles(subtitles) {
 			this.cachedSubtitles = subtitles;
 			this.requestRender(["subs", "cache"]);
+		}
+		setSameCodeSubtitles(subtitles) {
+			this.sameCodeSubtitles = subtitles;
+			this.requestRender(["subs"]);
+		}
+		setAllCachedSubtitles(subtitles) {
+			this.allCachedSubtitles = [...subtitles].sort((a, b) => Math.max(b.lastUsedAt ?? 0, b.createdAt ?? 0) - Math.max(a.lastUsedAt ?? 0, a.createdAt ?? 0));
+			const ids = new Set(this.allCachedSubtitles.map((item) => item.id));
+			for (const id of this.selectedCacheIds) if (!ids.has(id)) this.selectedCacheIds.delete(id);
+			this.requestRender(["cache"]);
 		}
 		setRemoteSubtitles(subtitles) {
 			this.remoteSubtitles = subtitles;
@@ -2803,8 +3042,22 @@
 			if (updateView) this.requestRender([
 				"subs",
 				"style",
-				"sync"
+				"settings"
 			]);
+			else {
+				this.settlePreviewPatch();
+				this.updateStylePreview();
+			}
+		}
+		settlePreviewPatch() {
+			const patch = this.stylePreviewPatch;
+			const style = this.settings?.style;
+			if (!patch || !style) {
+				this.stylePreviewPatch = null;
+				return;
+			}
+			const target = style;
+			if (Object.entries(patch).every(([key, value]) => target[key] === value)) this.stylePreviewPatch = null;
 		}
 		show(tab = this.activeTab) {
 			this.visible = true;
@@ -2925,6 +3178,11 @@
 			this.positioning = active;
 			this.requestRender(["style"]);
 		}
+		resolveModernControlItem(button) {
+			const parent = button.parentElement;
+			if (!parent || parent === this.playerRoot) return button;
+			return parent.querySelectorAll("button, a, [role=button]").length <= 1 ? parent : button;
+		}
 		findNativeSubtitleControl(root) {
 			const items = root.querySelectorAll(".operate-bar .bar-side > ul > li");
 			for (const li of items) {
@@ -2939,20 +3197,16 @@
 				};
 			}
 			const buttons = [...root.querySelectorAll("button")].filter((button) => !button.closest("[data-userscript=\"subtitle-toggle\"]")).filter((button) => button.getBoundingClientRect().width > 0);
-			for (const button of buttons) if (button.textContent?.trim() === "字幕") {
-				const container = button.parentElement;
-				if (container) return {
-					container,
-					button,
-					mode: "modern"
-				};
-			}
+			for (const button of buttons) if (button.textContent?.trim() === "字幕") return {
+				container: this.resolveModernControlItem(button),
+				button,
+				mode: "modern"
+			};
 			for (const button of buttons) {
 				const label = `${button.getAttribute("aria-label") ?? ""} ${button.title ?? ""}`.toLowerCase();
 				if (!label.includes("字幕") && !label.includes("subtitle")) continue;
-				const container = button.parentElement;
-				if (container) return {
-					container,
+				return {
+					container: this.resolveModernControlItem(button),
 					button,
 					mode: "modern"
 				};
@@ -3003,7 +3257,7 @@
 				return;
 			}
 			const wrapper = document.createElement("div");
-			wrapper.className = native.container.className || "relative";
+			wrapper.className = native.container === native.button ? "relative" : native.container.className || "relative";
 			wrapper.dataset.userscript = "subtitle-toggle";
 			const button = document.createElement("button");
 			button.type = "button";
@@ -3206,6 +3460,7 @@
 			if (!this.bodyEl) return;
 			const prevScrollTop = this.bodyEl.scrollTop;
 			const focusedSourceTab = (this.root?.activeElement)?.getAttribute?.("data-source-tab") ?? null;
+			this.stylePreviewStyleEl = null;
 			this.bodyEl.replaceChildren();
 			switch (this.activeTab) {
 				case "subs":
@@ -3214,8 +3469,8 @@
 				case "style":
 					this.bodyEl.appendChild(this.renderStyleTab());
 					break;
-				case "sync":
-					this.bodyEl.appendChild(this.renderSyncTab());
+				case "settings":
+					this.bodyEl.appendChild(this.renderSettingsTab());
 					break;
 				case "cache": this.bodyEl.appendChild(this.renderCacheTab());
 			}
@@ -3229,6 +3484,7 @@
 		renderSubsTab() {
 			const pane = div("tab-pane");
 			const infoSection = div("section");
+			infoSection.appendChild(div("section-title", "当前视频"));
 			const info = div("info");
 			if (this.identity) {
 				const fileRow = div("info-row");
@@ -3243,12 +3499,6 @@
 			} else info.textContent = "尚未检测到播放器";
 			infoSection.appendChild(info);
 			pane.appendChild(infoSection);
-			if (this.currentSubtitle) {
-				const current = div("info");
-				current.append("当前字幕：");
-				current.appendChild(this.strong(this.currentSubtitle));
-				pane.appendChild(current);
-			}
 			const searchSection = div("section");
 			const searchRow = div("row");
 			const codeInput = document.createElement("input");
@@ -3271,23 +3521,6 @@
 			searchRow.appendChild(codeInput);
 			searchRow.appendChild(searchBtn);
 			searchSection.appendChild(searchRow);
-			const autoRow = div("row");
-			autoRow.appendChild(div("field-label", "无缓存自动搜"));
-			const autoOn = this.settings?.autoSearch ?? true;
-			const autoBtn = btn("btn btn-ghost btn-sm", autoOn ? "已开启" : "已关闭", () => {
-				const next = !(this.settings?.autoSearch ?? true);
-				autoBtn.textContent = next ? "已开启" : "已关闭";
-				this.callbacks.onAutoSearchChange(next);
-			});
-			autoBtn.title = "先恢复该视频的缓存；没有缓存时才自动搜索，但不会自动使用搜索结果";
-			autoBtn.setAttribute("aria-pressed", String(autoOn));
-			const autoHint = div("value", "仅搜索，不自动使用");
-			autoHint.style.minWidth = "0";
-			autoHint.style.flex = "1";
-			autoHint.style.textAlign = "left";
-			autoRow.appendChild(autoBtn);
-			autoRow.appendChild(autoHint);
-			searchSection.appendChild(autoRow);
 			const actionRow = div("row");
 			const importBtn = btn("btn btn-ghost", "导入本地字幕", () => fileInput.click());
 			const fileInput = document.createElement("input");
@@ -3301,26 +3534,32 @@
 			});
 			actionRow.appendChild(importBtn);
 			actionRow.appendChild(fileInput);
-			if (this.currentSubtitle) actionRow.appendChild(btn("btn btn-ghost", "关闭字幕", () => this.callbacks.onToggleSubtitle(false)));
 			searchSection.appendChild(actionRow);
 			pane.appendChild(searchSection);
 			const online = this.renderOnlineResults();
 			if (online) pane.appendChild(online);
 			const cached = this.renderCachedList();
 			if (cached) pane.appendChild(cached);
+			const sameCode = this.renderSameCodeList();
+			if (sameCode) pane.appendChild(sameCode);
 			return pane;
 		}
 		renderOnlineResults() {
 			if (!this.progress) return null;
 			const progress = this.progress;
-			const states = Object.values(progress.providerStates);
 			const onlineProviders = providerManager.getEnabledOnline(this.settings);
 			const enabledIds = new Set(onlineProviders.map((provider) => provider.id));
-			const results = progress.results.filter((result) => {
+			const results = filterResultsByCode(progress.results.filter((result) => {
 				const provider = providerManager.get(result.providerId);
 				if (!provider || provider.id === "local") return true;
 				return enabledIds.has(provider.id);
-			});
+			}), progress.code);
+			const countByProvider = new Map();
+			for (const result of results) countByProvider.set(result.providerId, (countByProvider.get(result.providerId) ?? 0) + 1);
+			const states = Object.values(progress.providerStates).map((state) => state.status === "success" || state.status === "no-results" ? {
+				...state,
+				resultCount: countByProvider.get(state.providerId) ?? 0
+			} : state);
 			const filter = this.sourceFilter;
 			const visibleResults = filter === "all" ? results : results.filter((result) => result.providerId === filter);
 			const section = div("section");
@@ -3334,7 +3573,7 @@
 			for (const state of states) stateRow.appendChild(this.providerChip(state));
 			if (stateRow.childElementCount > 0) section.appendChild(stateRow);
 			if (visibleResults.length === 0) {
-				const emptyInfo = this.describeEmptyOnlineResults(filter, progress);
+				const emptyInfo = this.describeEmptyOnlineResults(filter, progress, results.length);
 				const empty = div("empty", emptyInfo.message);
 				empty.style.marginTop = "8px";
 				section.appendChild(empty);
@@ -3420,10 +3659,15 @@
 			}
 			return tabsEl;
 		}
-		describeEmptyOnlineResults(filter, progress) {
+		describeEmptyOnlineResults(filter, progress, matchedCount) {
 			const states = Object.values(progress.providerStates);
 			if (!progress.done) return {
 				message: "正在搜索，请稍候…",
+				showNetworkHint: false
+			};
+			const code = progress.code?.trim();
+			if (code && matchedCount === 0 && progress.results.length > 0) return {
+				message: `没有标题包含番号 ${code} 的字幕（已过滤 ${progress.results.length} 条不相关结果）`,
 				showNetworkHint: false
 			};
 			if (filter !== "all") {
@@ -3444,7 +3688,7 @@
 				};
 			}
 			if (providerManager.getEnabledOnline(this.settings).length === 0) return {
-				message: "未开启任何字幕来源，请在「同步」页的字幕来源中开启",
+				message: "未开启任何字幕来源，请在「设置」页的字幕来源中开启",
 				showNetworkHint: false
 			};
 			const allFailed = states.length > 0 && states.every((s) => s.status === "error" || s.status === "timeout");
@@ -3453,6 +3697,31 @@
 				message: allFailed ? "所有字幕来源都搜索失败" : "没有搜索到字幕",
 				showNetworkHint: networkUnavailable
 			};
+		}
+		renderSameCodeList() {
+			if (this.sameCodeSubtitles.length === 0 || this.currentSubtitleId) return null;
+			const code = this.identity?.code ?? "";
+			const section = div("section");
+			section.appendChild(div("section-title", `同番号缓存可复用（${this.sameCodeSubtitles.length}）`));
+			section.appendChild(div("info", `以下缓存来自同番号 ${code} 的其他视频文件；点「复用」会为当前视频复制一份并选中，原视频的缓存保留。`));
+			for (const sub of this.sameCodeSubtitles) {
+				const meta = `${sub.format.toUpperCase()} · ${sub.cueCount} 条 · ${formatSize(sub.rawBlob.size)} · ${providerManager.get(sub.providerId)?.name ?? sub.providerId}`;
+				section.appendChild(this.createSubtitleRow({
+					title: sub.title,
+					meta,
+					actions: [{
+						label: "复用",
+						primary: true,
+						onClick: () => this.callbacks.onReuseSameCodeSubtitle(sub)
+					}, {
+						label: "查看",
+						onClick: () => {
+							this.previewCached(sub);
+						}
+					}]
+				}));
+			}
+			return section;
 		}
 		renderCachedList() {
 			if (this.cachedSubtitles.length === 0 && this.remoteSubtitles.length === 0) return null;
@@ -3487,14 +3756,24 @@
 				}
 			}
 			if (this.remoteSubtitles.length > 0) {
-				section.appendChild(div("section-title", `其他播放域名缓存（${this.remoteSubtitles.length}）`));
-				section.appendChild(div("info", "来自其他 115 播放域名的索引；恢复时会重新下载字幕文件，不会复制本地 Blob。"));
+				const isRestorable = (sub) => {
+					const provider = providerManager.get(sub.providerId);
+					return Boolean(sub.sourceResult && provider && providerManager.isEnabled(provider, this.settings));
+				};
+				const restorableCount = this.remoteSubtitles.filter(isRestorable).length;
+				const total = this.remoteSubtitles.length;
+				const details = document.createElement("details");
+				details.className = "remote-group";
+				const summary = document.createElement("summary");
+				summary.className = "remote-summary";
+				summary.textContent = restorableCount === total ? `其他播放域名缓存（${total} 条可恢复）` : `其他播放域名缓存（${total} 条，${restorableCount} 条可恢复）`;
+				details.appendChild(summary);
+				details.appendChild(div("info", "来自其他 115 播放域名的索引；恢复时会重新下载字幕文件，不会复制本地 Blob。"));
 				for (const sub of this.remoteSubtitles) {
 					const provider = providerManager.get(sub.providerId);
-					const providerEnabled = this.settings?.providers[sub.providerId]?.enabled ?? true;
-					const restorable = Boolean(sub.sourceResult && provider && providerEnabled);
+					const restorable = isRestorable(sub);
 					const meta = `${provider?.name ?? sub.providerId} · ${sub.format.toUpperCase()} · ${sub.cueCount} 条 · ${formatSize(sub.size)} · ${sub.origin}`;
-					section.appendChild(this.createSubtitleRow({
+					details.appendChild(this.createSubtitleRow({
 						title: sub.title,
 						meta,
 						actions: restorable ? [{
@@ -3507,6 +3786,7 @@
 						}]
 					}));
 				}
+				section.appendChild(details);
 			}
 			return section;
 		}
@@ -3519,6 +3799,49 @@
 			}
 			this.showPreview(record.title, limitPreviewText(content.trim() ? content : "（无字幕内容）"));
 		}
+		createStylePreview(style) {
+			const wrap = div("style-preview-wrap");
+			const head = div("style-preview-head");
+			head.appendChild(div("section-title", "实时预览"));
+			head.appendChild(div("style-preview-hint", "按 800px 宽视频等比缩小"));
+			wrap.appendChild(head);
+			const box = div("style-preview");
+			box.setAttribute("role", "img");
+			box.setAttribute("aria-label", "字幕样式实时预览");
+			const stage = div("style-preview-stage");
+			const line = div("style-preview-line");
+			line.textContent = STYLE_PREVIEW_SAMPLE;
+			stage.appendChild(line);
+			box.appendChild(stage);
+			wrap.appendChild(box);
+			const styleEl = document.createElement("style");
+			wrap.appendChild(styleEl);
+			this.stylePreviewStyleEl = styleEl;
+			this.updateStylePreview(style);
+			return wrap;
+		}
+		updateStylePreview(baseStyle) {
+			if (this.activeTab !== "style" || !this.stylePreviewStyleEl) return;
+			const style = baseStyle ?? this.settings?.style;
+			if (!style) return;
+			const merged = this.stylePreviewPatch ? {
+				...style,
+				...this.stylePreviewPatch
+			} : style;
+			this.stylePreviewStyleEl.textContent = buildSubtitleCss(merged, {
+				scale: STYLE_PREVIEW_SCALE,
+				stageClass: "style-preview-stage",
+				lineClass: "style-preview-line"
+			});
+		}
+		applyPreviewPatch(patch) {
+			if (this.activeTab !== "style") return;
+			this.stylePreviewPatch = {
+				...this.stylePreviewPatch ?? {},
+				...patch
+			};
+			this.updateStylePreview();
+		}
 		renderStyleTab() {
 			const pane = div("tab-pane");
 			const style = this.settings?.style;
@@ -3526,36 +3849,41 @@
 				pane.appendChild(div("empty", "设置尚未加载"));
 				return pane;
 			}
-			const section = div("section");
-			section.appendChild(div("section-title", "字幕样式"));
-			section.appendChild(this.fontRow(normalizeFontFamily(style.fontFamily)));
-			section.appendChild(this.sliderRow("字号", style.fontSize, 16, 72, 1, (v) => ({ fontSize: v })));
-			section.appendChild(this.sliderRow("描边", style.outlineWidth, 0, 6, 1, (v) => ({ outlineWidth: v })));
-			section.appendChild(this.sliderRow("垂直位置", style.yPercent, 20, 98, 1, (v) => ({ yPercent: v })));
-			section.appendChild(this.sliderRow("水平位置", style.xPercent, 5, 95, 1, (v) => ({ xPercent: v })));
-			section.appendChild(this.sliderRow("最大宽度", style.maxWidthPercent, 30, 100, 1, (v) => ({ maxWidthPercent: v })));
-			section.appendChild(this.sliderRow("行间距", style.lineHeight, 1, 2.4, .1, (v) => ({ lineHeight: v })));
-			section.appendChild(this.sliderRow("背景透明", style.backgroundOpacity, 0, 100, 1, (v) => ({ backgroundOpacity: v })));
-			pane.appendChild(section);
-			const colorSection = div("section");
-			colorSection.appendChild(div("section-title", "颜色"));
-			colorSection.appendChild(this.colorRow("字体颜色", style.color, (v) => ({ color: v })));
-			colorSection.appendChild(this.colorRow("描边颜色", style.outlineColor, (v) => ({ outlineColor: v })));
-			colorSection.appendChild(this.colorRow("背景颜色", style.backgroundColor, (v) => ({ backgroundColor: v })));
-			pane.appendChild(colorSection);
-			const toggleSection = div("section");
+			pane.appendChild(this.createStylePreview(style));
+			const textSection = div("section");
+			textSection.appendChild(div("section-title", "文字"));
+			textSection.appendChild(this.fontRow(normalizeFontFamily(style.fontFamily)));
+			textSection.appendChild(this.sliderRow("字号", style.fontSize, 16, 72, 1, (v) => ({ fontSize: v })));
+			textSection.appendChild(this.sliderRow("行间距", style.lineHeight, 1, 2.4, .1, (v) => ({ lineHeight: v })));
+			textSection.appendChild(this.colorRow("字体颜色", style.color, (v) => ({ color: v })));
+			pane.appendChild(textSection);
+			const outlineSection = div("section");
+			outlineSection.appendChild(div("section-title", "描边与阴影"));
+			outlineSection.appendChild(this.sliderRow("描边宽度", style.outlineWidth, 0, 6, 1, (v) => ({ outlineWidth: v })));
+			outlineSection.appendChild(this.colorRow("描边颜色", style.outlineColor, (v) => ({ outlineColor: v })));
 			const shadowRow = div("row");
-			const shadowLabel = div("field-label", "文字阴影");
+			shadowRow.appendChild(div("field-label", "文字阴影"));
 			const shadowToggle = btn("btn btn-ghost btn-sm", style.shadow ? "已开启" : "已关闭", () => {
 				const next = !(this.settings?.style.shadow ?? true);
 				shadowToggle.textContent = next ? "已开启" : "已关闭";
+				shadowToggle.setAttribute("aria-pressed", String(next));
+				this.applyPreviewPatch({ shadow: next });
 				this.callbacks.onStyleChange({ shadow: next });
 			});
-			shadowRow.appendChild(shadowLabel);
+			shadowToggle.setAttribute("aria-pressed", String(style.shadow));
 			shadowRow.appendChild(shadowToggle);
-			toggleSection.appendChild(shadowRow);
-			pane.appendChild(toggleSection);
-			const positionSection = div("section");
+			outlineSection.appendChild(shadowRow);
+			pane.appendChild(outlineSection);
+			const backgroundSection = div("section");
+			backgroundSection.appendChild(div("section-title", "背景"));
+			backgroundSection.appendChild(this.colorRow("背景颜色", style.backgroundColor, (v) => ({ backgroundColor: v })));
+			backgroundSection.appendChild(this.sliderRow("背景透明", style.backgroundOpacity, 0, 100, 1, (v) => ({ backgroundOpacity: v })));
+			pane.appendChild(backgroundSection);
+			const layoutSection = div("section");
+			layoutSection.appendChild(div("section-title", "布局与位置"));
+			layoutSection.appendChild(this.sliderRow("最大宽度", style.maxWidthPercent, 30, 100, 1, (v) => ({ maxWidthPercent: v })));
+			layoutSection.appendChild(this.sliderRow("垂直位置", style.yPercent, 20, 98, 1, (v) => ({ yPercent: v })));
+			layoutSection.appendChild(this.sliderRow("水平位置", style.xPercent, 5, 95, 1, (v) => ({ xPercent: v })));
 			const positionRow = div("row");
 			const positionBtn = btn("btn btn-ghost btn-sm", this.positioning ? "完成定位" : "调整位置", () => {
 				const next = !this.positioning;
@@ -3569,18 +3897,18 @@
 			positionHint.style.flex = "1";
 			positionHint.style.textAlign = "left";
 			positionRow.appendChild(positionHint);
-			positionSection.appendChild(positionRow);
-			positionSection.appendChild(div("info", "定位模式会临时让字幕接收指针事件；按 Esc 或再次点击「完成定位」退出。"));
-			pane.appendChild(positionSection);
+			layoutSection.appendChild(positionRow);
+			layoutSection.appendChild(div("info", "定位模式会临时让字幕接收指针事件；按 Esc 或再次点击「完成定位」退出。"));
+			pane.appendChild(layoutSection);
+			pane.appendChild(this.renderOffsetSection());
 			return pane;
 		}
-		renderSyncTab() {
-			const pane = div("tab-pane");
+		renderOffsetSection() {
 			const sync = this.settings?.sync;
 			const offset = sync?.offsetMs ?? 0;
 			const step = sync?.stepMs ?? 500;
 			const section = div("section");
-			section.appendChild(div("section-title", "字幕时间偏移"));
+			section.appendChild(div("section-title", "时间同步"));
 			section.appendChild(div("info", "正值表示字幕延后，负值表示字幕提前。"));
 			const row = div("row");
 			const slider = document.createElement("input");
@@ -3608,7 +3936,10 @@
 			}));
 			stepRow.appendChild(btn("btn btn-ghost btn-sm", "重置", () => this.callbacks.onOffsetChange(0)));
 			section.appendChild(stepRow);
-			pane.appendChild(section);
+			return section;
+		}
+		renderSettingsTab() {
+			const pane = div("tab-pane");
 			const providerSection = div("section");
 			providerSection.appendChild(div("section-title", "字幕来源"));
 			for (const provider of providerManager.getOnlineProviders()) {
@@ -3639,6 +3970,131 @@
 			checkRow.appendChild(checkHint);
 			providerSection.appendChild(checkRow);
 			pane.appendChild(providerSection);
+			const accountSection = div("section");
+			accountSection.appendChild(div("section-title", "AVSub 账号（可选）"));
+			const savedAccount = this.settings?.accounts.avsub ?? {
+				username: "",
+				password: ""
+			};
+			const userRow = div("row");
+			userRow.appendChild(div("field-label", "账号"));
+			const userInput = document.createElement("input");
+			userInput.className = "input";
+			userInput.type = "text";
+			userInput.autocomplete = "username";
+			userInput.placeholder = "邮箱或用户名";
+			userInput.setAttribute("aria-label", "AVSub 账号");
+			userInput.value = savedAccount.username;
+			userInput.style.flex = "1";
+			userInput.style.minWidth = "0";
+			userRow.appendChild(userInput);
+			accountSection.appendChild(userRow);
+			const passRow = div("row");
+			passRow.appendChild(div("field-label", "密码"));
+			const passInput = document.createElement("input");
+			passInput.className = "input";
+			passInput.type = "password";
+			passInput.autocomplete = "current-password";
+			passInput.placeholder = "留空则按访客请求";
+			passInput.setAttribute("aria-label", "AVSub 密码");
+			passInput.value = savedAccount.password;
+			passInput.style.flex = "1";
+			passInput.style.minWidth = "0";
+			passRow.appendChild(passInput);
+			accountSection.appendChild(passRow);
+			const statusEl = div("info", describeAvsubAuth(this.callbacks.getAvsubAuthState()));
+			statusEl.setAttribute("data-role", "avsub-auth-status");
+			statusEl.dataset.state = this.callbacks.getAvsubAuthState().state;
+			const setStatus = (text, state) => {
+				statusEl.textContent = text;
+				statusEl.dataset.state = state;
+			};
+			const refreshStatus = (override) => {
+				const status = this.callbacks.getAvsubAuthState();
+				if (!override) {
+					setStatus(describeAvsubAuth(status), status.state);
+					return;
+				}
+				if (override.ok) setStatus(override.message ?? describeAvsubAuth(status), status.state);
+				else setStatus(override.message ?? "AVSub 登录失败", "failed");
+			};
+			const actionRow = div("row");
+			const saveBtn = btn("btn btn-sm", "保存并登录", () => {
+				const username = userInput.value.trim();
+				const password = passInput.value;
+				if (!username && !password) {
+					this.callbacks.onAvsubAccountSave("", "").then((res) => refreshStatus(res));
+					return;
+				}
+				if (!username || !password) {
+					setStatus("请同时填写账号和密码；两项都留空表示访客模式", "failed");
+					return;
+				}
+				saveBtn.disabled = true;
+				saveBtn.textContent = "登录中…";
+				setStatus("正在登录 AVSub…", "logging-in");
+				this.callbacks.onAvsubAccountSave(username, password).then((res) => refreshStatus(res)).catch(() => setStatus("AVSub 登录失败，请稍后重试", "failed")).finally(() => {
+					saveBtn.disabled = false;
+					saveBtn.textContent = "保存并登录";
+				});
+			});
+			actionRow.appendChild(saveBtn);
+			actionRow.appendChild(btn("btn btn-ghost btn-sm", "清除账号", () => {
+				userInput.value = "";
+				passInput.value = "";
+				this.callbacks.onAvsubAccountSave("", "").then((res) => refreshStatus(res));
+			}));
+			accountSection.appendChild(actionRow);
+			accountSection.appendChild(statusEl);
+			accountSection.appendChild(div("info", "账号和密码只保存在本机浏览器存储中，仅用于登录 avsubtitles.com；两项都留空则按访客请求（访客每天下载次数有限）。"));
+			pane.appendChild(accountSection);
+			const searchSection = div("section");
+			searchSection.appendChild(div("section-title", "搜索"));
+			const autoRow = div("row");
+			autoRow.appendChild(div("field-label", "无缓存自动搜"));
+			const autoOn = this.settings?.autoSearch ?? true;
+			const autoBtn = btn("btn btn-ghost btn-sm", autoOn ? "已开启" : "已关闭", () => {
+				const next = !(this.settings?.autoSearch ?? true);
+				autoBtn.textContent = next ? "已开启" : "已关闭";
+				autoBtn.setAttribute("aria-pressed", String(next));
+				this.callbacks.onAutoSearchChange(next);
+			});
+			autoBtn.setAttribute("aria-pressed", String(autoOn));
+			autoRow.appendChild(autoBtn);
+			searchSection.appendChild(autoRow);
+			searchSection.appendChild(div("info", "先恢复该视频的缓存；没有缓存时才自动搜索，且只搜索、不会自动使用搜索结果。"));
+			pane.appendChild(searchSection);
+			const uploadSection = div("section");
+			uploadSection.appendChild(div("section-title", "115 自动上传"));
+			let uploadEnabled = this.settings?.upload.enabled ?? false;
+			let uploadAll = this.settings?.upload.uploadAllSameCode ?? false;
+			const uploadRow = div("row");
+			uploadRow.appendChild(div("field-label", "自动上传字幕"));
+			const uploadToggle = btn("btn btn-ghost btn-sm", uploadEnabled ? "已开启" : "已关闭", () => {
+				uploadEnabled = !uploadEnabled;
+				uploadToggle.textContent = uploadEnabled ? "已开启" : "已关闭";
+				uploadToggle.setAttribute("aria-pressed", String(uploadEnabled));
+				this.callbacks.onUploadSettingsChange({ enabled: uploadEnabled });
+			});
+			uploadToggle.setAttribute("aria-pressed", String(uploadEnabled));
+			uploadToggle.setAttribute("aria-label", "自动上传字幕到 115 目录");
+			uploadRow.appendChild(uploadToggle);
+			uploadSection.appendChild(uploadRow);
+			const uploadAllRow = div("row");
+			uploadAllRow.appendChild(div("field-label", "上传同番号目录"));
+			const uploadAllToggle = btn("btn btn-ghost btn-sm", uploadAll ? "已开启" : "已关闭", () => {
+				uploadAll = !uploadAll;
+				uploadAllToggle.textContent = uploadAll ? "已开启" : "已关闭";
+				uploadAllToggle.setAttribute("aria-pressed", String(uploadAll));
+				this.callbacks.onUploadSettingsChange({ uploadAllSameCode: uploadAll });
+			});
+			uploadAllToggle.setAttribute("aria-pressed", String(uploadAll));
+			uploadAllToggle.setAttribute("aria-label", "上传到同番号所有文件夹");
+			uploadAllRow.appendChild(uploadAllToggle);
+			uploadSection.appendChild(uploadAllRow);
+			uploadSection.appendChild(div("info", "开启「自动上传字幕」后，在「字幕」页点击「使用」或「复用」会把字幕文件上传到当前视频所在目录（目录中已有同名字幕时跳过）。"));
+			uploadSection.appendChild(div("info", "再开启「上传同番号目录」后，会先用番号搜索 115 中的目录，贪婪匹配目录名包含番号的文件夹，并把字幕逐个上传到这些目录（含当前目录）。需要当前浏览器已登录 115.com。"));
+			pane.appendChild(uploadSection);
 			const shortcutSection = div("section");
 			shortcutSection.appendChild(div("section-title", "快捷键"));
 			const shortcutRow = div("row");
@@ -3647,6 +4103,7 @@
 			const shortcutToggle = btn("btn btn-ghost btn-sm", shortcutEnabled ? "已开启" : "已关闭", () => {
 				const next = !(this.settings?.shortcuts.enabled ?? true);
 				shortcutToggle.textContent = next ? "已开启" : "已关闭";
+				shortcutToggle.setAttribute("aria-pressed", String(next));
 				this.callbacks.onShortcutChange(next);
 			});
 			shortcutToggle.setAttribute("aria-pressed", String(shortcutEnabled));
@@ -3654,36 +4111,56 @@
 			shortcutSection.appendChild(shortcutRow);
 			shortcutSection.appendChild(div("info", "Alt+, / Alt+. 调整偏移，Alt+0 重置，Alt+C 开关字幕；输入框中不生效。"));
 			pane.appendChild(shortcutSection);
+			const syncSection = div("section");
+			syncSection.appendChild(div("section-title", "跨播放域名同步"));
+			const refreshRow = div("row");
+			refreshRow.appendChild(btn("btn btn-ghost btn-sm", "刷新同步索引", () => this.callbacks.onRefreshSync()));
+			const refreshHint = div("value", "重新发布本地索引并读取其他播放域名");
+			refreshHint.style.minWidth = "0";
+			refreshHint.style.flex = "1";
+			refreshHint.style.textAlign = "left";
+			refreshRow.appendChild(refreshHint);
+			syncSection.appendChild(refreshRow);
+			const backfillRow = div("row");
+			backfillRow.appendChild(btn("btn btn-ghost btn-sm", "补齐来源信息", () => this.callbacks.onBackfillSources()));
+			const backfillHint = div("value", "为旧缓存补上下载地址，便于跨域名恢复");
+			backfillHint.style.minWidth = "0";
+			backfillHint.style.flex = "1";
+			backfillHint.style.textAlign = "left";
+			backfillRow.appendChild(backfillHint);
+			syncSection.appendChild(backfillRow);
+			const remoteClearRow = div("row");
+			remoteClearRow.appendChild(btn("btn btn-ghost btn-sm", "清理远程索引", () => {
+				this.showConfirm("将删除 GM 存储中其他播放域名的缓存索引，不会删除任何本地字幕。确定继续？").then((ok) => {
+					if (ok) this.callbacks.onClearRemoteSync();
+				});
+			}));
+			const remoteClearHint = div("value", "只删同步索引，不删本地字幕");
+			remoteClearHint.style.minWidth = "0";
+			remoteClearHint.style.flex = "1";
+			remoteClearHint.style.textAlign = "left";
+			remoteClearRow.appendChild(remoteClearHint);
+			syncSection.appendChild(remoteClearRow);
+			pane.appendChild(syncSection);
 			return pane;
 		}
 		renderCacheTab() {
 			const pane = div("tab-pane");
-			const section = div("section");
-			section.appendChild(div("section-title", "缓存管理"));
+			const all = this.allCachedSubtitles;
+			const overviewSection = div("section");
+			overviewSection.appendChild(div("section-title", "缓存概况"));
 			const total = this.cacheSummary;
 			const currentCount = this.cachedSubtitles.length;
 			const remoteText = this.remoteSummary.count > 0 ? `；其他播放域名 ${this.remoteSummary.count} 条 / ${formatSize(this.remoteSummary.bytes)}` : "";
 			const limitText = this.settings ? `；容量上限 ${formatSize(this.settings.cache.maxBytes)}` : "";
 			const summaryText = (total.count === currentCount ? `本地缓存共 ${total.count} 条字幕，共 ${formatSize(total.bytes)}` : `本地缓存共 ${total.count} 条字幕，共 ${formatSize(total.bytes)}；当前视频 ${currentCount} 条`) + remoteText + limitText;
-			section.appendChild(div("info", summaryText));
-			if (this.remoteSummary.count > 0) section.appendChild(div("info", `已通过 GM 同步索引：${this.remoteSummary.origins.join("、")}`));
-			if (currentCount > 0) {
-				section.appendChild(div("section-title", "当前视频字幕"));
-				for (const sub of this.cachedSubtitles) section.appendChild(this.createSubtitleRow({
-					title: sub.title,
-					meta: `${sub.format.toUpperCase()} · ${sub.cueCount} 条 · ${formatSize(sub.rawBlob.size)}`,
-					active: sub.id === this.currentSubtitleId,
-					actions: [{
-						label: "使用",
-						primary: true,
-						onClick: () => this.callbacks.onSelectCachedSubtitle(sub)
-					}, {
-						label: "删除",
-						danger: true,
-						onClick: () => this.callbacks.onDeleteSubtitle(sub.id)
-					}]
-				}));
-			} else section.appendChild(div("empty", "当前视频还没有缓存字幕"));
+			overviewSection.appendChild(div("info", summaryText));
+			if (this.remoteSummary.count > 0) overviewSection.appendChild(div("info", `已通过 GM 同步索引：${this.remoteSummary.origins.join("、")}`));
+			overviewSection.appendChild(div("info", currentCount > 0 ? `当前视频有 ${currentCount} 条缓存字幕，可在「字幕」页查看、使用或删除。` : "当前视频还没有缓存字幕；在「字幕」页搜索或导入后会自动缓存。"));
+			pane.appendChild(overviewSection);
+			pane.appendChild(this.renderAllCacheSection(all));
+			const maintainSection = div("section");
+			maintainSection.appendChild(div("section-title", "维护"));
 			const dedupeRow = div("row");
 			dedupeRow.appendChild(btn("btn btn-ghost btn-sm", "缓存字幕去重", () => {
 				this.showConfirm("将按番号合并缓存：同一番号只保留最新的一份字幕，较旧的记录会被删除。\n该操作不可撤销，确定继续？").then((ok) => {
@@ -3695,7 +4172,7 @@
 			dedupeHint.style.flex = "1";
 			dedupeHint.style.textAlign = "left";
 			dedupeRow.appendChild(dedupeHint);
-			section.appendChild(dedupeRow);
+			maintainSection.appendChild(dedupeRow);
 			const cleanupRow = div("row");
 			cleanupRow.appendChild(btn("btn btn-ghost btn-sm", "清理未使用缓存", () => {
 				const days = this.settings?.cache.cleanupAfterDays ?? 90;
@@ -3708,48 +4185,120 @@
 			cleanupHint.style.flex = "1";
 			cleanupHint.style.textAlign = "left";
 			cleanupRow.appendChild(cleanupHint);
-			section.appendChild(cleanupRow);
-			const syncRow = div("row");
-			syncRow.appendChild(btn("btn btn-ghost btn-sm", "刷新同步索引", () => this.callbacks.onRefreshSync()));
-			const syncHint = div("value", "重新发布本地索引并读取其他播放域名");
-			syncHint.style.minWidth = "0";
-			syncHint.style.flex = "1";
-			syncHint.style.textAlign = "left";
-			syncRow.appendChild(syncHint);
-			section.appendChild(syncRow);
-			const remoteClearRow = div("row");
-			remoteClearRow.appendChild(btn("btn btn-ghost btn-sm", "清理远程索引", () => {
-				this.showConfirm("将删除 GM 存储中其他播放域名的缓存索引，不会删除任何本地字幕。确定继续？").then((ok) => {
-					if (ok) this.callbacks.onClearRemoteSync();
-				});
-			}));
-			const remoteClearHint = div("value", "只删同步索引，不删本地字幕");
-			remoteClearHint.style.minWidth = "0";
-			remoteClearHint.style.flex = "1";
-			remoteClearHint.style.textAlign = "left";
-			remoteClearRow.appendChild(remoteClearHint);
-			section.appendChild(remoteClearRow);
-			const backfillRow = div("row");
-			backfillRow.appendChild(btn("btn btn-ghost btn-sm", "补齐来源信息", () => this.callbacks.onBackfillSources()));
-			const backfillHint = div("value", "为旧缓存补上下载地址，便于跨域名恢复");
-			backfillHint.style.minWidth = "0";
-			backfillHint.style.flex = "1";
-			backfillHint.style.textAlign = "left";
-			backfillRow.appendChild(backfillHint);
-			section.appendChild(backfillRow);
+			maintainSection.appendChild(cleanupRow);
+			pane.appendChild(maintainSection);
+			const dangerSection = div("section");
+			dangerSection.appendChild(div("section-title", "危险操作"));
 			const clearRow = div("row");
-			clearRow.appendChild(btn("btn btn-danger btn-sm", "清空全部缓存", () => {
-				this.showConfirm("确定清空所有字幕缓存？该操作不可撤销。").then((ok) => {
+			clearRow.appendChild(btn("btn btn-danger btn-sm", "一键清空全部缓存", () => {
+				this.showConfirm("将删除全部本地缓存字幕（含字幕文件与视频绑定），该操作不可撤销。确定清空？").then((ok) => {
 					if (ok) this.callbacks.onClearCache();
 				});
 			}));
-			const exportBtn = btn("btn btn-ghost btn-sm", "导出所有字幕", () => this.callbacks.onExportAll());
-			exportBtn.disabled = total.count === 0;
-			exportBtn.title = "将所有字幕打包为 115autosubtitle.zip";
-			clearRow.appendChild(exportBtn);
-			section.appendChild(clearRow);
-			pane.appendChild(section);
+			const clearHint = div("value", "删除全部本地缓存字幕与绑定");
+			clearHint.style.minWidth = "0";
+			clearHint.style.flex = "1";
+			clearHint.style.textAlign = "left";
+			clearRow.appendChild(clearHint);
+			dangerSection.appendChild(clearRow);
+			pane.appendChild(dangerSection);
 			return pane;
+		}
+		renderAllCacheSection(all) {
+			const section = div("section");
+			section.appendChild(div("section-title", `缓存字幕（${all.length}）`));
+			const toolbar = div("cache-toolbar");
+			const selectAllLabel = document.createElement("label");
+			selectAllLabel.className = "cache-select-all";
+			const selectAll = document.createElement("input");
+			selectAll.type = "checkbox";
+			selectAll.className = "cache-check";
+			selectAll.setAttribute("aria-label", "全选缓存字幕");
+			selectAllLabel.appendChild(selectAll);
+			const selectText = document.createElement("span");
+			selectAllLabel.appendChild(selectText);
+			toolbar.appendChild(selectAllLabel);
+			const exportSelectedBtn = btn("btn btn-ghost btn-sm", "导出所选", () => {
+				this.callbacks.onExportSubtitles(all.filter((item) => this.selectedCacheIds.has(item.id)));
+			});
+			exportSelectedBtn.title = "将勾选的字幕打包为 115autosubtitle-selected.zip";
+			toolbar.appendChild(exportSelectedBtn);
+			const exportAllBtn = btn("btn btn-ghost btn-sm", "导出全部", () => this.callbacks.onExportAll());
+			exportAllBtn.title = "将所有字幕打包为 115autosubtitle.zip";
+			exportAllBtn.disabled = all.length === 0;
+			toolbar.appendChild(exportAllBtn);
+			section.appendChild(toolbar);
+			const updateSelection = () => {
+				const count = all.filter((item) => this.selectedCacheIds.has(item.id)).length;
+				selectText.textContent = count > 0 ? `全选 · 已选 ${count}/${all.length}` : `全选（${all.length}）`;
+				exportSelectedBtn.disabled = count === 0;
+				exportSelectedBtn.textContent = count > 0 ? `导出所选（${count}）` : "导出所选";
+				selectAll.checked = count > 0 && count === all.length;
+				selectAll.indeterminate = count > 0 && count < all.length;
+			};
+			selectAll.addEventListener("change", () => {
+				if (selectAll.checked) for (const item of all) this.selectedCacheIds.add(item.id);
+				else for (const item of all) this.selectedCacheIds.delete(item.id);
+				this.requestRender(["cache"]);
+			});
+			updateSelection();
+			if (all.length === 0) {
+				section.appendChild(div("info", "还没有缓存字幕；在「字幕」页搜索或导入字幕成功后，会自动缓存到这里。"));
+				return section;
+			}
+			section.appendChild(div("info", "勾选后点「导出所选」打包为 ZIP；单行「导出」直接导出该条字幕文件，「删除」只移除这一条。"));
+			for (const sub of all) {
+				const active = sub.id === this.currentSubtitleId;
+				const row = div(`result cache-result${active ? " active" : ""}`);
+				const head = div("result-head");
+				const check = document.createElement("input");
+				check.type = "checkbox";
+				check.className = "cache-check";
+				check.checked = this.selectedCacheIds.has(sub.id);
+				check.setAttribute("aria-label", `选择缓存字幕 ${sub.title}`);
+				check.addEventListener("change", () => {
+					if (check.checked) this.selectedCacheIds.add(sub.id);
+					else this.selectedCacheIds.delete(sub.id);
+					updateSelection();
+				});
+				head.appendChild(check);
+				const titleWrap = div("result-title-wrap");
+				const titleEl = div("result-title", sub.title);
+				titleEl.title = sub.title;
+				titleWrap.appendChild(titleEl);
+				if (active) {
+					const badge = document.createElement("span");
+					badge.className = "badge-active";
+					badge.textContent = "使用中";
+					titleWrap.appendChild(badge);
+				}
+				head.appendChild(titleWrap);
+				const actions = div("result-actions");
+				const singleExport = btn("btn btn-sm btn-ghost", "导出", () => this.callbacks.onExportSubtitle(sub));
+				singleExport.title = "导出这条字幕文件";
+				actions.appendChild(singleExport);
+				actions.appendChild(btn("btn btn-sm btn-ghost", "查看", () => {
+					this.previewCached(sub);
+				}));
+				actions.appendChild(btn("btn btn-sm btn-danger", "删除", () => this.callbacks.onDeleteSubtitle(sub.id)));
+				head.appendChild(actions);
+				row.appendChild(head);
+				const providerName = providerManager.get(sub.providerId)?.name ?? sub.providerId;
+				const metaParts = [
+					sub.code || "无番号",
+					sub.format.toUpperCase(),
+					`${sub.cueCount} 条`,
+					formatSize(sub.rawBlob.size),
+					providerName
+				];
+				if (sub.lastUsedAt) metaParts.push(`最近使用 ${formatCacheDate(sub.lastUsedAt)}`);
+				const metaText = metaParts.join(" · ");
+				const metaEl = div("result-meta", metaText);
+				metaEl.title = metaText;
+				row.appendChild(metaEl);
+				section.appendChild(row);
+			}
+			return section;
 		}
 		fontRow(current) {
 			const row = div("row");
@@ -3771,7 +4320,9 @@
 			}
 			select.value = current;
 			select.addEventListener("change", () => {
-				this.callbacks.onStyleChange({ fontFamily: select.value });
+				const patch = { fontFamily: select.value };
+				this.applyPreviewPatch(patch);
+				this.callbacks.onStyleChange(patch);
 			});
 			row.appendChild(select);
 			return row;
@@ -3791,7 +4342,9 @@
 			slider.addEventListener("input", () => {
 				const next = Number(slider.value);
 				valueEl.textContent = String(next);
-				this.callbacks.onStyleChange(toPatch(next));
+				const patch = toPatch(next);
+				this.applyPreviewPatch(patch);
+				this.callbacks.onStyleChange(patch);
 			});
 			row.appendChild(slider);
 			row.appendChild(valueEl);
@@ -3805,12 +4358,13 @@
 			input.value = value;
 			input.setAttribute("aria-label", label);
 			input.className = "color-input";
-			input.addEventListener("change", () => this.callbacks.onStyleChange(toPatch(input.value)));
 			const text = div("value", value.toUpperCase());
 			text.style.minWidth = "70px";
 			input.addEventListener("input", () => {
 				text.textContent = input.value.toUpperCase();
+				this.applyPreviewPatch(toPatch(input.value));
 			});
+			input.addEventListener("change", () => this.callbacks.onStyleChange(toPatch(input.value)));
 			row.appendChild(input);
 			row.appendChild(text);
 			return row;
@@ -3953,8 +4507,19 @@
 			this.bodyEl = null;
 			this.tabEls.clear();
 			this.statusPill = null;
+			this.stylePreviewStyleEl = null;
+			this.stylePreviewPatch = null;
 		}
 	};
+	function describeAvsubAuth(status) {
+		switch (status.state) {
+			case "logged-in": return `已登录：${status.username ?? ""}`;
+			case "logging-in": return "正在登录 AVSub…";
+			case "failed": return status.message ?? "AVSub 登录失败";
+			case "idle": return `已填写账号 ${status.username ?? ""}，尚未登录（搜索或下载时会自动登录）`;
+			default: return "未填写账号，按访客请求";
+		}
+	}
 	function describeProviderState(state) {
 		switch (state.status) {
 			case "success": return {
@@ -3982,6 +4547,12 @@
 				tone: "busy"
 			};
 		}
+	}
+	function formatCacheDate(timestamp) {
+		const date = new Date(timestamp);
+		if (Number.isNaN(date.getTime())) return "";
+		const pad = (n) => String(n).padStart(2, "0");
+		return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 	}
 	function formatOffset(offsetMs) {
 		return `${offsetMs > 0 ? "+" : ""}${(offsetMs / 1e3).toFixed(1)}s`;
@@ -4066,6 +4637,14 @@
 		},
 		providers: {},
 		shortcuts: { enabled: true },
+		accounts: { avsub: {
+			username: "",
+			password: ""
+		} },
+		upload: {
+			enabled: false,
+			uploadAllSameCode: false
+		},
 		debug: false
 	};
 	var STORAGE_KEY = "115-subtitle-assistant-settings";
@@ -4121,7 +4700,21 @@
 					...DEFAULT_SETTINGS.shortcuts,
 					...raw.shortcuts
 				},
-				providers: raw.providers ?? {}
+				providers: raw.providers ?? {},
+				accounts: {
+					...DEFAULT_SETTINGS.accounts,
+					...raw.accounts,
+					avsub: {
+						...DEFAULT_SETTINGS.accounts.avsub,
+						...raw.accounts?.avsub
+					}
+				},
+				upload: {
+					...DEFAULT_SETTINGS.upload,
+					...raw.upload,
+					enabled: raw.upload?.enabled === true,
+					uploadAllSameCode: raw.upload?.uploadAllSameCode === true
+				}
 			};
 		}
 		readValue(key) {
@@ -4225,6 +4818,7 @@
 		providerCooldownUntil = new Map();
 		async search(query, settings, callbacks) {
 			const allProviders = providerManager.getEnabled(settings).filter((p) => p.id !== "local");
+			const code = (query.normalizedCode || query.code || "").trim();
 			const now = Date.now();
 			const providers = allProviders.filter((provider) => query.force || (this.providerCooldownUntil.get(provider.id) ?? 0) <= now);
 			if (allProviders.length === 0) return [];
@@ -4250,6 +4844,7 @@
 			const promises = providers.map(async (provider) => {
 				providerStates[provider.id].status = "searching";
 				callbacks?.onProgress?.({
+					code,
 					providerStates: { ...providerStates },
 					results: allResults,
 					done: false
@@ -4290,6 +4885,7 @@
 					}
 				}
 				callbacks?.onProgress?.({
+					code,
 					providerStates: { ...providerStates },
 					results: allResults,
 					done: false
@@ -4297,6 +4893,7 @@
 			});
 			await Promise.allSettled(promises);
 			callbacks?.onProgress?.({
+				code,
 				providerStates,
 				results: allResults,
 				done: true
@@ -5120,72 +5717,72 @@
 	function isObject(value) {
 		return typeof value === "object" && value !== null;
 	}
-	function asString(value) {
+	function asString$1(value) {
 		return typeof value === "string" ? value : void 0;
 	}
-	function asNumber(value, fallback = 0) {
+	function asNumber$1(value, fallback = 0) {
 		return isFiniteNumber(value) ? value : fallback;
 	}
 	function normalizeSourceResult(value) {
 		if (!isObject(value)) return void 0;
-		const providerId = asString(value.providerId);
-		const sourceId = asString(value.sourceId);
-		const title = asString(value.title);
-		const format = asString(value.format);
+		const providerId = asString$1(value.providerId);
+		const sourceId = asString$1(value.sourceId);
+		const title = asString$1(value.title);
+		const format = asString$1(value.format);
 		if (!providerId || !sourceId || !title || !format) return void 0;
 		return {
 			providerId,
 			sourceId,
 			title,
-			code: asString(value.code),
-			language: asString(value.language),
+			code: asString$1(value.code),
+			language: asString$1(value.language),
 			format,
 			fileSize: isFiniteNumber(value.fileSize) ? value.fileSize : void 0,
 			duration: isFiniteNumber(value.duration) ? value.duration : void 0,
-			releaseInfo: asString(value.releaseInfo),
-			downloadUrl: asString(value.downloadUrl),
-			detailUrl: asString(value.detailUrl),
+			releaseInfo: asString$1(value.releaseInfo),
+			downloadUrl: asString$1(value.downloadUrl),
+			detailUrl: asString$1(value.detailUrl),
 			rating: isFiniteNumber(value.rating) ? value.rating : void 0,
 			updatedAt: isFiniteNumber(value.updatedAt) ? value.updatedAt : void 0,
-			checksum: asString(value.checksum)
+			checksum: asString$1(value.checksum)
 		};
 	}
 	function normalizeSubtitle(value) {
 		if (!isObject(value)) return null;
-		const id = asString(value.id);
-		const videoKey = asString(value.videoKey);
-		const providerId = asString(value.providerId);
-		const title = asString(value.title);
-		const format = asString(value.format);
+		const id = asString$1(value.id);
+		const videoKey = asString$1(value.videoKey);
+		const providerId = asString$1(value.providerId);
+		const title = asString$1(value.title);
+		const format = asString$1(value.format);
 		if (!id || !videoKey || !providerId || !title || !format) return null;
 		return {
 			id,
 			videoKey,
-			code: asString(value.code) ?? "",
+			code: asString$1(value.code) ?? "",
 			providerId,
-			sourceId: asString(value.sourceId),
+			sourceId: asString$1(value.sourceId),
 			title,
-			language: asString(value.language),
+			language: asString$1(value.language),
 			format,
-			cueCount: asNumber(value.cueCount),
-			checksum: asString(value.checksum),
-			size: asNumber(value.size),
-			createdAt: asNumber(value.createdAt),
-			lastUsedAt: asNumber(value.lastUsedAt),
+			cueCount: asNumber$1(value.cueCount),
+			checksum: asString$1(value.checksum),
+			size: asNumber$1(value.size),
+			createdAt: asNumber$1(value.createdAt),
+			lastUsedAt: asNumber$1(value.lastUsedAt),
 			sourceResult: normalizeSourceResult(value.sourceResult)
 		};
 	}
 	function normalizeVideo(value) {
 		if (!isObject(value)) return null;
-		const videoKey = asString(value.videoKey);
+		const videoKey = asString$1(value.videoKey);
 		if (!videoKey) return null;
 		return {
 			videoKey,
-			code: asString(value.code),
-			selectedSubtitleId: asString(value.selectedSubtitleId),
-			offsetMs: asNumber(value.offsetMs),
+			code: asString$1(value.code),
+			selectedSubtitleId: asString$1(value.selectedSubtitleId),
+			offsetMs: asNumber$1(value.offsetMs),
 			subtitleEnabled: value.subtitleEnabled !== false,
-			updatedAt: asNumber(value.updatedAt)
+			updatedAt: asNumber$1(value.updatedAt)
 		};
 	}
 	function normalizePayload$1(raw) {
@@ -5200,7 +5797,7 @@
 			const subtitles = Array.isArray(value.subtitles) ? value.subtitles.map(normalizeSubtitle).filter((s) => s !== null) : [];
 			const videos = Array.isArray(value.videos) ? value.videos.map(normalizeVideo).filter((v) => v !== null) : [];
 			buckets[origin] = {
-				updatedAt: asNumber(value.updatedAt),
+				updatedAt: asNumber$1(value.updatedAt),
 				subtitles,
 				videos
 			};
@@ -5405,6 +6002,381 @@
 		}
 	};
 	var autoSearchCache = new AutoSearchCache();
+	var WEBAPI_HOST = "webapi.115.com";
+	var PROAPI_HOST = "proapi.115.com";
+	var UPLB_HOST = "uplb.115.com";
+	var UPLOADINFO_URL = `https://${PROAPI_HOST}/app/uploadinfo`;
+	var UPLOAD_INIT_URL = `https://${UPLB_HOST}/3.0/sampleinitupload.php`;
+	var LIST_LIMIT = 100;
+	var MAX_LIST_PAGES = 5;
+	var MAX_SEARCH_PAGES = 10;
+	var MAX_UPLOAD_BYTES = 20971520;
+	var API_TIMEOUT_MS = 15e3;
+	var UPLOAD_TIMEOUT_MS = 3e4;
+	function parseJsonObject(text) {
+		try {
+			const parsed = JSON.parse(text);
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+			return parsed;
+		} catch {
+			return null;
+		}
+	}
+	function asRecord(value) {
+		if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+		return value;
+	}
+	function asString(value) {
+		if (typeof value === "string") return value;
+		if (typeof value === "number" && Number.isFinite(value)) return String(value);
+		return "";
+	}
+	function asNumber(value) {
+		if (typeof value === "number" && Number.isFinite(value)) return value;
+		if (typeof value === "string" && /^\d+$/.test(value)) return Number(value);
+	}
+	function authError() {
+		return new SubtitleError("M115_UPLOAD_AUTH_FAILED", "115 未登录或登录已失效，请先登录 115.com 再使用自动上传");
+	}
+	function uploadError(message) {
+		return new SubtitleError("M115_UPLOAD_FAILED", message);
+	}
+	function isAuthMessage(message) {
+		return /登录|登陆|login|未授权/i.test(message);
+	}
+	function translateRequestError(error) {
+		if (isSubtitleError(error)) {
+			const httpMatch = error.message.match(/^HTTP (\d{3})\b/);
+			if (httpMatch) {
+				const status = Number(httpMatch[1]);
+				if (status === 401 || status === 403 || status === 405) return authError();
+				return uploadError(`115 接口返回异常（HTTP ${status}）`);
+			}
+			if (error.code === "PROVIDER_TIMEOUT") return uploadError("115 请求超时，请稍后重试");
+			if (error.code === "PROVIDER_NETWORK_ERROR") return uploadError("无法连接 115 接口，请检查网络");
+			if (error.code === "M115_UPLOAD_AUTH_FAILED" || error.code === "M115_UPLOAD_FAILED") return error;
+			return uploadError(error.message || "115 请求失败");
+		}
+		return uploadError("115 请求失败");
+	}
+	async function callApi(requester, options, allowedHost) {
+		try {
+			const response = await requester.request({
+				method: options.method ?? "GET",
+				timeoutMs: API_TIMEOUT_MS,
+				...options,
+				responseType: "text",
+				allowedHosts: [allowedHost]
+			});
+			return typeof response.body === "string" ? response.body : "";
+		} catch (error) {
+			throw translateRequestError(error);
+		}
+	}
+	function assertApiState(json, fallbackMessage) {
+		if (json.state === false) {
+			const message = asString(json.message) || asString(json.error) || fallbackMessage;
+			if (isAuthMessage(message)) throw authError();
+			throw uploadError(message);
+		}
+	}
+	function isFolderItem(record) {
+		return !asString(record.fid) && Boolean(asString(record.cid));
+	}
+	async function fetchFileInfo(fileId, requester, signal) {
+		const json = parseJsonObject(await callApi(requester, {
+			url: `https://${WEBAPI_HOST}/files/get_info?file_id=${encodeURIComponent(fileId)}`,
+			signal
+		}, WEBAPI_HOST));
+		if (!json) throw uploadError("无法获取当前视频的 115 文件信息：返回数据无法解析");
+		assertApiState(json, "无法获取当前视频的 115 文件信息");
+		const first = Array.isArray(json.data) ? asRecord(json.data[0]) : null;
+		if (!first) throw uploadError("无法获取当前视频的 115 文件信息");
+		return {
+			cid: asString(first.cid),
+			name: asString(first.n)
+		};
+	}
+	async function resolveCurrentFolder(fid, requester, signal) {
+		const trimmedFid = fid.trim();
+		if (!/^\d+$/.test(trimmedFid)) throw uploadError("无法确定当前视频所在目录：播放页 URL 缺少有效的 fid");
+		const cid = (await fetchFileInfo(trimmedFid, requester, signal)).cid;
+		if (!cid) throw uploadError("无法获取当前视频所在目录");
+		if (cid === "0") return {
+			cid,
+			name: "根目录",
+			isCurrent: true
+		};
+		let name = "当前目录";
+		try {
+			const folder = await fetchFileInfo(cid, requester, signal);
+			if (folder.name) name = folder.name;
+		} catch {
+			if (signal?.aborted) throw uploadError("上传已取消");
+			name = "当前目录";
+		}
+		return {
+			cid,
+			name,
+			isCurrent: true
+		};
+	}
+	async function searchFoldersByCode(code, requester = gmRequestClient, signal) {
+		const keyword = code.trim();
+		if (!keyword) return [];
+		const matches = new Map();
+		let offset = 0;
+		for (let page = 0; page < MAX_SEARCH_PAGES; page++) {
+			const json = parseJsonObject(await callApi(requester, {
+				url: `https://${WEBAPI_HOST}/files/search?${new URLSearchParams({
+					aid: "1",
+					cid: "0",
+					format: "json",
+					offset: String(offset),
+					limit: String(LIST_LIMIT),
+					mode: "0",
+					show_dir: "1",
+					search_value: keyword,
+					type: "0"
+				}).toString()}`,
+				signal
+			}, WEBAPI_HOST));
+			if (!json) throw uploadError("115 目录搜索失败：返回数据无法解析");
+			assertApiState(json, "115 目录搜索失败");
+			const items = Array.isArray(json.data) ? json.data : [];
+			for (const item of items) {
+				const record = asRecord(item);
+				if (!record || !isFolderItem(record)) continue;
+				const cid = asString(record.cid);
+				const name = asString(record.n);
+				if (!cid || cid === "0" || matches.has(cid)) continue;
+				if (matchesCodeInTitle(name, keyword)) matches.set(cid, {
+					cid,
+					name
+				});
+			}
+			const total = asNumber(json.count);
+			offset += items.length;
+			if (items.length === 0) break;
+			if (total !== void 0) {
+				if (offset >= total) break;
+			} else if (items.length < LIST_LIMIT) break;
+		}
+		return [...matches.values()];
+	}
+	async function folderContainsFile(cid, fileName, requester, signal) {
+		let offset = 0;
+		for (let page = 0; page < MAX_LIST_PAGES; page++) {
+			const json = parseJsonObject(await callApi(requester, {
+				url: `https://${WEBAPI_HOST}/files?${new URLSearchParams({
+					aid: "1",
+					cid,
+					format: "json",
+					offset: String(offset),
+					limit: String(LIST_LIMIT),
+					show_dir: "1"
+				}).toString()}`,
+				signal
+			}, WEBAPI_HOST));
+			if (!json) throw uploadError("检查 115 目录失败：返回数据无法解析");
+			assertApiState(json, "检查 115 目录失败");
+			const items = Array.isArray(json.data) ? json.data : [];
+			for (const item of items) {
+				const record = asRecord(item);
+				if (!record) continue;
+				if (asString(record.fid) && asString(record.n) === fileName) return true;
+			}
+			const total = asNumber(json.count);
+			offset += items.length;
+			if (items.length === 0) break;
+			if (total !== void 0) {
+				if (offset >= total) break;
+			} else if (items.length < LIST_LIMIT) break;
+		}
+		return false;
+	}
+	async function getUploadUserId(requester, signal) {
+		const json = parseJsonObject(await callApi(requester, {
+			url: `${UPLOADINFO_URL}?t=${Date.now()}`,
+			signal
+		}, PROAPI_HOST));
+		if (!json) throw uploadError("115 上传信息无法解析");
+		if (json.state === false) {
+			const message = asString(json.message) || asString(json.error);
+			if (isAuthMessage(message)) throw authError();
+			throw uploadError(message || "获取 115 上传信息失败");
+		}
+		const userId = asString(json.user_id);
+		if (!userId || userId === "0") throw authError();
+		return userId;
+	}
+	async function initUpload(params, requester, signal) {
+		const json = parseJsonObject(await callApi(requester, {
+			method: "POST",
+			url: UPLOAD_INIT_URL,
+			headers: { "Content-Type": "application/x-www-form-urlencoded" },
+			data: new URLSearchParams({
+				userid: params.userId,
+				filename: params.fileName,
+				filesize: String(params.size),
+				target: `U_1_${params.cid}`
+			}).toString(),
+			signal
+		}, UPLB_HOST));
+		if (!json) throw uploadError("115 上传初始化失败：返回数据无法解析");
+		if (json.state === false) {
+			const message = asString(json.message) || asString(json.error) || "上传初始化失败";
+			if (isAuthMessage(message)) throw authError();
+			throw uploadError(`115 上传初始化失败：${message}`);
+		}
+		const host = asString(json.host);
+		const object = asString(json.object);
+		const policy = asString(json.policy);
+		const signature = asString(json.signature);
+		const accessId = asString(json.accessid);
+		const callback = asString(json.callback);
+		if (!host || !object || !policy || !signature || !accessId || !callback) throw uploadError("115 上传初始化失败：缺少上传参数");
+		return {
+			host,
+			object,
+			policy,
+			signature,
+			accessId,
+			callback
+		};
+	}
+	function resolveOssEndpoint(rawHost) {
+		let parsed;
+		try {
+			parsed = new URL(rawHost);
+		} catch {
+			throw uploadError("115 返回的上传地址不合法");
+		}
+		if (parsed.protocol !== "https:") throw uploadError("115 返回的上传地址不是 HTTPS");
+		if (!/^[a-z0-9.-]+\.oss-[a-z0-9-]+\.aliyuncs\.com$/i.test(parsed.hostname)) throw uploadError("115 返回的上传地址不在受信任域名内");
+		return {
+			url: parsed.origin,
+			hostname: parsed.hostname
+		};
+	}
+	function escapeHeaderParam(value) {
+		return value.replace(/[\r\n"]/g, "_");
+	}
+	function buildMultipartBody(fields, file, boundary) {
+		const encoder = new TextEncoder();
+		const chunks = [];
+		for (const [name, value] of Object.entries(fields)) chunks.push(encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="${escapeHeaderParam(name)}"\r\n\r\n${value}\r\n`));
+		chunks.push(encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="${escapeHeaderParam(file.fieldName)}"; filename="${escapeHeaderParam(file.fileName)}"\r\nContent-Type: ${file.contentType}\r\n\r\n`));
+		chunks.push(new Uint8Array(file.bytes));
+		chunks.push(encoder.encode(`\r\n--${boundary}--\r\n`));
+		const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+		const output = new Uint8Array(total);
+		let offset = 0;
+		for (const chunk of chunks) {
+			output.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		return output.buffer;
+	}
+	function createBoundary() {
+		const bytes = new Uint8Array(12);
+		if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") crypto.getRandomValues(bytes);
+		else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+		return "----115AutoSubtitle" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+	}
+	async function postToOss(init, fileName, bytes, requester, signal) {
+		const endpoint = resolveOssEndpoint(init.host);
+		const boundary = createBoundary();
+		const body = buildMultipartBody({
+			key: init.object,
+			policy: init.policy,
+			OSSAccessKeyId: init.accessId,
+			success_action_status: "200",
+			callback: init.callback,
+			signature: init.signature
+		}, {
+			fieldName: "file",
+			fileName,
+			bytes,
+			contentType: "application/octet-stream"
+		}, boundary);
+		let text;
+		try {
+			const response = await requester.request({
+				method: "POST",
+				url: endpoint.url,
+				headers: { "Content-Type": `multipart/form-data; boundary=${boundary}` },
+				data: body,
+				responseType: "text",
+				timeoutMs: UPLOAD_TIMEOUT_MS,
+				signal,
+				allowedHosts: [endpoint.hostname]
+			});
+			text = typeof response.body === "string" ? response.body : "";
+		} catch (error) {
+			throw translateRequestError(error);
+		}
+		const json = parseJsonObject(text);
+		if (!json) throw uploadError("115 上传失败：返回数据无法解析");
+		if (json.state !== true) {
+			const message = asString(json.message) || asString(json.error) || "未知错误";
+			if (isAuthMessage(message)) throw authError();
+			throw uploadError(`115 上传失败：${message}`);
+		}
+		const data = asRecord(json.data);
+		return { fileId: data ? asString(data.file_id) : void 0 };
+	}
+	async function uploadSubtitleTo115(options, requester = gmRequestClient) {
+		const { fid, fileName, bytes, code, uploadAllSameCode, signal } = options;
+		if (bytes.byteLength > MAX_UPLOAD_BYTES) throw uploadError(`字幕文件超过 ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)}MB，无法自动上传`);
+		const targets = [await resolveCurrentFolder(fid, requester, signal)];
+		let searchError;
+		if (uploadAllSameCode && code?.trim()) try {
+			const matched = await searchFoldersByCode(code, requester, signal);
+			for (const folder of matched) if (!targets.some((target) => target.cid === folder.cid)) targets.push(folder);
+		} catch (error) {
+			if (signal?.aborted) throw uploadError("上传已取消");
+			searchError = isSubtitleError(error) ? error.message : "搜索同番号目录失败";
+		}
+		let userId = null;
+		const results = [];
+		for (const target of targets) {
+			if (signal?.aborted) throw uploadError("上传已取消");
+			try {
+				if (await folderContainsFile(target.cid, fileName, requester, signal)) {
+					results.push({
+						target,
+						status: "exists"
+					});
+					continue;
+				}
+				userId ??= await getUploadUserId(requester, signal);
+				const uploaded = await postToOss(await initUpload({
+					userId,
+					cid: target.cid,
+					fileName,
+					size: bytes.byteLength
+				}, requester, signal), fileName, bytes, requester, signal);
+				results.push({
+					target,
+					status: "uploaded",
+					fileId: uploaded.fileId
+				});
+			} catch (error) {
+				if (signal?.aborted) throw uploadError("上传已取消");
+				if (isSubtitleError(error) && error.code === "M115_UPLOAD_AUTH_FAILED") throw error;
+				results.push({
+					target,
+					status: "failed",
+					error: isSubtitleError(error) ? error.message : "上传失败"
+				});
+			}
+		}
+		return {
+			results,
+			searchError
+		};
+	}
 	function normalizeSubtitleSource(bytes, fileName, format) {
 		if (format !== "ass" && format !== "ssa") return {
 			bytes,
@@ -5435,6 +6407,8 @@
 		logger.info("115 AutoSubtitle 启动中...");
 		const settings = await settingsService.load();
 		logger.setEnabled(settings.debug);
+		avSubProvider.setAccount(settings.accounts.avsub.username, settings.accounts.avsub.password);
+		if (providerManager.isEnabled(avSubProvider, settings) && settings.accounts.avsub.username && settings.accounts.avsub.password) avSubProvider.loginNow().catch((e) => logger.debug("AVSub 启动预登录失败", e));
 		if (!settings.enabled) {
 			logger.info("字幕助手已在设置中禁用");
 			return;
@@ -5455,18 +6429,24 @@
 				panel.setSubtitleVisible(enabled);
 			},
 			onAutoSearchChange: (enabled) => void handleAutoSearchChange(enabled),
+			onUploadSettingsChange: (patch) => void handleUploadSettingsChange(patch),
 			onShortcutChange: (enabled) => void handleShortcutChange(enabled),
 			onClearCache: () => handleClearCache(),
 			onDeleteSubtitle: (id) => handleDeleteSubtitle(id),
 			onCleanupCache: () => void handleCleanupCache(),
 			onDeduplicateCache: () => void handleDeduplicateCache(),
 			onExportAll: () => void handleExportAll(),
+			onExportSubtitle: (record) => void handleExportSubtitle(record),
+			onExportSubtitles: (records) => void handleExportSubtitles(records),
 			onRefreshSync: () => void handleRefreshSync(),
 			onClearRemoteSync: () => void handleClearRemoteSync(),
 			onPositioningChange: (enabled) => handlePositioningChange(enabled),
 			onCheckProviders: () => void handleCheckProviders(),
 			onBackfillSources: () => void handleBackfillSources(),
-			onProviderToggle: (providerId, enabled) => void handleProviderToggle(providerId, enabled)
+			onProviderToggle: (providerId, enabled) => void handleProviderToggle(providerId, enabled),
+			onReuseSameCodeSubtitle: (record) => void handleReuseSameCodeSubtitle(record),
+			onAvsubAccountSave: (username, password) => handleAvsubAccountSave(username, password),
+			getAvsubAuthState: () => avSubProvider.getAuthStatus()
 		});
 		let lastAutoSearchKey = "";
 		let autoSearchGeneration = 0;
@@ -5480,6 +6460,7 @@
 		let activeSearchAbort = null;
 		let searchRequestId = 0;
 		const activeDownloads = new Set();
+		const activeUploads = new Set();
 		function beginDownload() {
 			const controller = new AbortController();
 			activeDownloads.add(controller);
@@ -5496,6 +6477,87 @@
 		}
 		function showWarning(message) {
 			panel.showToast(message, "warn");
+		}
+		function current115VideoFid() {
+			try {
+				const url = new URL(window.location.href);
+				if (url.hostname !== "115.com" && !url.hostname.endsWith(".115.com")) return null;
+				const fid = url.searchParams.get("fid");
+				return fid && /^\d+$/.test(fid) ? fid : null;
+			} catch {
+				return null;
+			}
+		}
+		function is115PlayerHost() {
+			try {
+				const hostname = new URL(window.location.href).hostname;
+				return hostname === "115.com" || hostname.endsWith(".115.com");
+			} catch {
+				return false;
+			}
+		}
+		async function maybeAutoUploadSubtitle(record, identity) {
+			if (!currentSettings.upload.enabled) return;
+			if (!identity || !is115PlayerHost()) return;
+			const fid = current115VideoFid();
+			if (!fid) {
+				panel.showToast("自动上传跳过：无法识别当前视频文件 ID", "warn");
+				return;
+			}
+			const code = normalizeSubtitleCode(currentManualCode || record.code || identity.code || "");
+			const uploadAllSameCode = currentSettings.upload.uploadAllSameCode;
+			const fileName = subtitleExportFileName(record);
+			const taskKey = `${fid}|${fileName}|${uploadAllSameCode ? "all" : "current"}|${code}`;
+			if (activeUploads.has(taskKey)) return;
+			activeUploads.add(taskKey);
+			panel.showToast("正在上传字幕到 115…");
+			try {
+				const summary = await uploadSubtitleTo115({
+					fid,
+					fileName,
+					bytes: await record.rawBlob.arrayBuffer(),
+					code: code || void 0,
+					uploadAllSameCode
+				});
+				const uploaded = summary.results.filter((item) => item.status === "uploaded");
+				const existing = summary.results.filter((item) => item.status === "exists");
+				const failed = summary.results.filter((item) => item.status === "failed");
+				if (failed.length > 0) logger.warn(`自动上传字幕部分失败：${failed.map((item) => `${item.target.name}: ${item.error ?? "未知错误"}`).join("；")}`);
+				if (summary.searchError) logger.warn(`同番号目录搜索失败：${summary.searchError}`);
+				let message = "";
+				let tone = "success";
+				const notes = [];
+				if (summary.searchError) notes.push("同番号目录搜索失败，仅上传当前目录");
+				else if (uploadAllSameCode && !code) notes.push("未识别番号，仅上传当前目录");
+				if (uploaded.length > 0) {
+					message = uploaded.length === 1 ? `已上传字幕到 115：${uploaded[0].target.name}` : `已上传字幕到 ${uploaded.length} 个 115 目录`;
+					if (failed.length > 0) {
+						message += `，${failed.length} 个目录失败`;
+						tone = "warn";
+					}
+					if (notes.length > 0) {
+						message += `（${notes.join("；")}）`;
+						tone = "warn";
+					}
+				} else if (failed.length > 0) {
+					message = `自动上传字幕失败：${failed[0].error ?? "未知错误"}`;
+					tone = "warn";
+				} else if (existing.length > 0) {
+					message = "115 目录中已有同名字幕，跳过上传";
+					if (notes.length > 0) {
+						message += `（${notes.join("；")}）`;
+						tone = "warn";
+					}
+				}
+				if (message) panel.showToast(message, tone);
+				logger.info(`自动上传字幕完成：上传 ${uploaded.length}，已存在 ${existing.length}，失败 ${failed.length}`);
+			} catch (e) {
+				const message = isSubtitleError(e) ? e.message : "自动上传字幕失败";
+				panel.showToast(message, "warn");
+				logger.warn("自动上传字幕失败", e);
+			} finally {
+				activeUploads.delete(taskKey);
+			}
 		}
 		function resolveDownloadFormat(fileName, fallback) {
 			const detected = detectFormat(fileName);
@@ -5655,6 +6717,7 @@
 						code: record.code,
 						source: "manual"
 					});
+					refreshCacheList();
 				}
 			} catch (e) {
 				logger.warn("读取手动番号失败", e);
@@ -5670,6 +6733,45 @@
 				publishMetadata();
 			} catch (e) {
 				logger.warn("保存手动番号失败", e);
+			}
+		}
+		async function handleReuseSameCodeSubtitle(record) {
+			const identity = controller.getCurrentIdentity();
+			if (!identity) {
+				showWarning("未检测到视频");
+				return;
+			}
+			const code = currentManualCode || identity.code || "";
+			if (!code || normalizeSubtitleCode(record.code ?? "") !== normalizeSubtitleCode(code)) {
+				showWarning("番号已变化，请重新确认同番号缓存");
+				refreshCacheList();
+				return;
+			}
+			const epoch = searchEpoch;
+			const token = identityToken(identity);
+			try {
+				const current = await ensureCurrentParser(record);
+				if (epoch !== searchEpoch || identityToken(controller.getCurrentIdentity()) !== token) return;
+				const now = Date.now();
+				const copy = {
+					...current,
+					id: uuid(),
+					videoKey: identity.videoKey,
+					code,
+					createdAt: now,
+					lastUsedAt: now
+				};
+				await subtitleRepository.save(copy);
+				await subtitleRepository.setSelectedForVideo(identity.videoKey, copy.id);
+				applySubtitle(copy.title, copy.id, copy.cues, "已复用同番号缓存");
+				refreshCacheList();
+				publishMetadata();
+				enforceCacheLimit();
+				maybeAutoUploadSubtitle(copy, identity);
+				logger.info(`复用同番号缓存字幕：${copy.title}`);
+			} catch (e) {
+				showWarning(isSubtitleError(e) ? e.message : "复用同番号缓存失败");
+				logger.error("复用同番号缓存失败", e);
 			}
 		}
 		async function handleManualSearch(code) {
@@ -5689,6 +6791,7 @@
 					source: "manual"
 				});
 				persistManualCode(identity, trimmed);
+				refreshCacheList();
 			}
 			lastAutoSearchKey = "";
 			await handleSearch(trimmed, identity, {
@@ -5780,6 +6883,7 @@
 			const originToken = identityToken(identity);
 			const stillCurrent = () => requestId === searchRequestId && originEpoch === searchEpoch && identityToken(controller.getCurrentIdentity()) === originToken;
 			let latest = {
+				code: code.toUpperCase(),
 				providerStates: {},
 				results: [],
 				done: false
@@ -5855,6 +6959,7 @@
 			if (cachedResults) {
 				lastAutoSearchKey = code;
 				panel.setProgress({
+					code: code.toUpperCase(),
 					providerStates: {},
 					results: cachedResults,
 					done: true
@@ -6011,6 +7116,7 @@
 						applySubtitle(current.title, current.id, current.cues, "缓存命中，无需重复下载");
 						refreshCacheList();
 						publishMetadata();
+						maybeAutoUploadSubtitle(current, identity);
 						return;
 					}
 				}
@@ -6047,6 +7153,7 @@
 						applySubtitle(current.title, current.id, current.cues, "内容相同，已复用缓存");
 						refreshCacheList();
 						publishMetadata();
+						maybeAutoUploadSubtitle(current, identity);
 						return;
 					}
 					const record = {
@@ -6084,6 +7191,7 @@
 						publishMetadata();
 						enforceCacheLimit();
 					}
+					maybeAutoUploadSubtitle(record, identity);
 				} else {
 					applySubtitle(title, null, parsed.cues, conversionNote(source));
 					logger.info("已加载字幕但未检测到视频，无法关联缓存");
@@ -6191,12 +7299,63 @@
 				handleAutoSearch();
 			}
 		}
+		async function handleUploadSettingsChange(patch) {
+			currentSettings = await settingsService.update({ upload: {
+				...currentSettings.upload,
+				...patch
+			} });
+			panel.setSettings(currentSettings, false);
+		}
 		async function handleShortcutChange(enabled) {
 			currentSettings = await settingsService.update({ shortcuts: {
 				...currentSettings.shortcuts,
 				enabled
 			} });
 			panel.setSettings(currentSettings, false);
+		}
+		async function handleAvsubAccountSave(username, password) {
+			const nextUsername = username.trim();
+			if (Boolean(nextUsername) !== Boolean(password)) return {
+				ok: false,
+				message: "请同时填写账号和密码；两项都留空表示访客模式"
+			};
+			const avsub = nextUsername ? {
+				username: nextUsername,
+				password
+			} : {
+				username: "",
+				password: ""
+			};
+			try {
+				currentSettings = await settingsService.update({ accounts: {
+					...currentSettings.accounts,
+					avsub
+				} });
+			} catch (e) {
+				logger.debug("保存 AVSub 账号失败", e);
+				return {
+					ok: false,
+					message: "保存账号失败，请检查浏览器存储权限"
+				};
+			}
+			avSubProvider.setAccount(avsub.username, avsub.password);
+			panel.setSettings(currentSettings, false);
+			if (!nextUsername) return {
+				ok: true,
+				message: "已清除账号，将按访客请求"
+			};
+			try {
+				await avSubProvider.loginNow();
+				return {
+					ok: true,
+					message: `已登录：${nextUsername}`
+				};
+			} catch (e) {
+				return {
+					ok: false,
+					message: isSubtitleError(e) ? e.message : "AVSub 登录失败"
+				};
+			}
 		}
 		async function handleProviderToggle(providerId, enabled) {
 			currentSettings = await settingsService.update({ providers: {
@@ -6223,6 +7382,7 @@
 				applySubtitle(current.title, current.id, current.cues);
 				refreshCacheList();
 				publishMetadata();
+				maybeAutoUploadSubtitle(current, identity);
 			} catch (e) {
 				showWarning(isSubtitleError(e) ? e.message : "加载缓存字幕失败");
 				logger.error("加载缓存字幕失败", e);
@@ -6257,6 +7417,52 @@
 				logger.error("缓存去重失败", e);
 			}
 		}
+		function triggerDownload(blob, fileName) {
+			const url = URL.createObjectURL(blob);
+			const a = document.createElement("a");
+			a.href = url;
+			a.download = fileName;
+			document.body.appendChild(a);
+			a.click();
+			document.body.removeChild(a);
+			setTimeout(() => URL.revokeObjectURL(url), 2e3);
+		}
+		function subtitleExportFileName(record) {
+			return `${[...(record.title || record.code || "subtitle").trim()].filter((ch) => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127).join("").replace(/[\\/:*?"<>|]/g, "_").replace(/\.(srt|vtt|ass|ssa)$/i, "").trim() || "subtitle"}.${record.format}`;
+		}
+		async function handleExportSubtitle(record) {
+			try {
+				const bytes = await record.rawBlob.arrayBuffer();
+				const fileName = subtitleExportFileName(record);
+				triggerDownload(new Blob([bytes], { type: "application/octet-stream" }), fileName);
+				panel.showToast(`已导出：${fileName}`);
+				logger.info(`已导出单条字幕：${record.title}`);
+			} catch (e) {
+				showWarning("导出字幕失败");
+				logger.error("导出单条字幕失败", e);
+			}
+		}
+		async function handleExportSubtitles(records) {
+			try {
+				if (records.length === 0) {
+					panel.showToast("请先勾选要导出的字幕", "warn");
+					return;
+				}
+				const ids = new Set(records.map((record) => record.id));
+				const picked = (await subtitleRepository.getAll()).filter((record) => ids.has(record.id));
+				if (picked.length === 0) {
+					panel.showToast("选中的字幕已不在缓存中", "warn");
+					refreshCacheList();
+					return;
+				}
+				triggerDownload(await buildSubtitleZip(picked), "115autosubtitle-selected.zip");
+				panel.showToast(`已导出所选 ${picked.length} 条字幕`);
+				logger.info(`已导出所选字幕压缩包（${picked.length} 条）`);
+			} catch (e) {
+				showWarning("导出字幕失败");
+				logger.error("导出所选字幕失败", e);
+			}
+		}
 		async function handleExportAll() {
 			try {
 				const records = await subtitleRepository.getAll();
@@ -6264,15 +7470,7 @@
 					panel.showToast("本地没有可导出的字幕", "warn");
 					return;
 				}
-				const blob = await buildSubtitleZip(records);
-				const url = URL.createObjectURL(blob);
-				const a = document.createElement("a");
-				a.href = url;
-				a.download = "115autosubtitle.zip";
-				document.body.appendChild(a);
-				a.click();
-				document.body.removeChild(a);
-				setTimeout(() => URL.revokeObjectURL(url), 2e3);
+				triggerDownload(await buildSubtitleZip(records), "115autosubtitle.zip");
 				panel.showToast(`已导出 ${records.length} 条字幕`);
 				logger.info(`已导出字幕压缩包（${records.length} 条）`);
 			} catch (e) {
@@ -6439,15 +7637,31 @@
 				count: all.length,
 				bytes
 			});
+			panel.setAllCachedSubtitles(all);
 			const identity = controller.getCurrentIdentity();
 			if (!identity) {
 				localSubtitleIds = new Set();
 				panel.setCachedSubtitles([]);
+				panel.setSameCodeSubtitles([]);
 				refreshRemoteCache();
 				return;
 			}
 			const local = all.filter((record) => record.videoKey === identity.videoKey || identity.fileId !== void 0 && fileIdFromVideoKey(record.videoKey) === identity.fileId);
 			panel.setCachedSubtitles(local);
+			const localIds = new Set(local.map((record) => record.id));
+			const code = normalizeSubtitleCode(currentManualCode || identity.code || "");
+			const sameCode = [];
+			if (code && !controller.getCurrentSubtitleId()) {
+				const seen = new Set();
+				const sorted = all.filter((record) => !localIds.has(record.id) && normalizeSubtitleCode(record.code ?? "") === code).sort((a, b) => Math.max(b.lastUsedAt ?? 0, b.createdAt ?? 0) - Math.max(a.lastUsedAt ?? 0, a.createdAt ?? 0));
+				for (const record of sorted) {
+					const fingerprint = record.checksum ?? record.id;
+					if (seen.has(fingerprint)) continue;
+					seen.add(fingerprint);
+					sameCode.push(record);
+				}
+			}
+			panel.setSameCodeSubtitles(sameCode);
 			localSubtitleIds = new Set(local.map((record) => record.id));
 			refreshRemoteCache();
 		}

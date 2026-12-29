@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { AvSubProvider } from "../../src/providers/avsub-provider";
-import type { SubtitleSearchQuery } from "../../src/providers/provider";
+import type { SubtitleSearchQuery, SubtitleSearchResult } from "../../src/providers/provider";
 import { crc32 } from "../../src/storage/subtitle-zip";
 
 vi.mock("../../src/network/gm-request", () => ({
@@ -176,11 +176,11 @@ describe("AvSubProvider", () => {
     mockRequest.mockReset();
   });
 
-  it("id、name、短名与默认启用状态正确", () => {
+  it("id、name 正确，且默认关闭（默认只开启迅雷与 SubtitleCat）", () => {
     const p = new AvSubProvider();
     expect(p.id).toBe("avsub");
     expect(p.name).toBe("AVSub");
-    expect(p.enabledByDefault).toBe(true);
+    expect(p.enabledByDefault).toBe(false);
   });
 
   it("搜索只带连字符番号，解析搜索结果与影片页字幕行", async () => {
@@ -407,5 +407,193 @@ describe("AvSubProvider", () => {
     mockRequest.mockRejectedValueOnce(new Error("blocked"));
     const failed = await p.healthCheck();
     expect(failed.ok).toBe(false);
+  });
+
+  describe("可选账号登录", () => {
+    // 实测：登录成功后的首页同样包含 Cloudflare 的 challenge-platform 脚本，不能被误判为拦截页。
+    const LOGIN_OK = {
+      body: '<html><head><title>AVSubtitles - Subtitles for Porn and Adult Movies</title><script>window.__cf={key:"challenge-platform"}</script></head><body>AVSubtitles home /logout</body></html>',
+      finalUrl: "https://www.avsubtitles.com/",
+    };
+    const LOGIN_WRONG = {
+      body: '<html><body>Sorry, wrong username or password.<form><input name="inputPassword" type="password"></form></body></html>',
+      finalUrl: "https://www.avsubtitles.com/login.php",
+    };
+
+    function result(): SubtitleSearchResult {
+      return {
+        providerId: "avsub",
+        sourceId: `${MOVIE_PATH}/subtitles/zh/59404`,
+        title: "IPX-743 中文",
+        format: "srt",
+        downloadUrl: `https://www.avsubtitles.com${MOVIE_PATH}/subtitles/zh/59404`,
+      };
+    }
+
+    it("未填写账号时保持访客状态，不发登录请求", async () => {
+      const p = new AvSubProvider();
+      p.setAccount("", "");
+      expect(p.getAuthStatus()).toEqual({state: "guest", username: undefined, message: undefined});
+      await expect(p.loginNow()).rejects.toMatchObject({code: "PROVIDER_AUTH_FAILED"});
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
+    it("setAccount 留空任一项即回到访客模式；账号两端空白会被去掉", () => {
+      const p = new AvSubProvider();
+      p.setAccount("  user@example.com  ", "pw");
+      expect(p.getAuthStatus()).toEqual({state: "idle", username: "user@example.com", message: undefined});
+      p.setAccount("user@example.com", "");
+      expect(p.getAuthStatus().state).toBe("guest");
+    });
+
+    it("loginNow POST login_do.php 并记录已登录状态（不暴露密码）", async () => {
+      mockRequest.mockResolvedValueOnce(LOGIN_OK);
+      const p = new AvSubProvider();
+      p.setAccount("user@example.com", "p@ss word&1");
+      await p.loginNow();
+
+      expect(mockRequest).toHaveBeenCalledTimes(1);
+      const options = mockRequest.mock.calls[0][0];
+      expect(options.url).toBe("https://www.avsubtitles.com/login_do.php");
+      expect(options.method).toBe("POST");
+      expect(options.responseType).toBe("text");
+      expect(options.headers["Content-Type"]).toBe("application/x-www-form-urlencoded");
+      expect(options.data).toBe(
+        "inputLogin=user%40example.com&inputPassword=p%40ss%20word%261&remember_me=remember_me&redirect=",
+      );
+      expect(p.getAuthStatus()).toEqual({state: "logged-in", username: "user@example.com", message: undefined});
+      expect(JSON.stringify(p.getAuthStatus())).not.toContain("p@ss");
+    });
+
+    it("真正的 Cloudflare 验证页（Just a moment）才判为登录失败", async () => {
+      mockRequest.mockResolvedValueOnce({
+        body: "<html><head><title>Just a moment...</title></head><body>challenge-platform</body></html>",
+        finalUrl: "https://www.avsubtitles.com/login_do.php",
+      });
+      const p = new AvSubProvider();
+      p.setAccount("user@example.com", "pw");
+      await expect(p.loginNow()).rejects.toMatchObject({
+        code: "PROVIDER_AUTH_FAILED",
+        message: "AVSub 登录失败：站点返回了无法识别的响应，请稍后重试",
+      });
+      expect(p.getAuthStatus().state).toBe("failed");
+    });
+
+    it("账号或密码错误时抛 PROVIDER_AUTH_FAILED 并在状态里记录原因", async () => {
+      mockRequest.mockResolvedValueOnce(LOGIN_WRONG);
+      const p = new AvSubProvider();
+      p.setAccount("user@example.com", "wrong");
+      await expect(p.loginNow()).rejects.toMatchObject({
+        code: "PROVIDER_AUTH_FAILED",
+        message: "AVSub 登录失败：账号或密码错误",
+      });
+      expect(p.getAuthStatus().state).toBe("failed");
+      expect(p.getAuthStatus().message).toContain("账号或密码错误");
+    });
+
+    it("填写账号后搜索会先登录，再用登录态请求搜索结果", async () => {
+      mockRequest
+        .mockResolvedValueOnce(LOGIN_OK)
+        .mockResolvedValueOnce({body: emptySearchPageHtml()});
+      const p = new AvSubProvider();
+      p.setAccount("user@example.com", "pw");
+      const results = await p.search(makeQuery());
+      expect(results).toEqual([]);
+      expect(mockRequest).toHaveBeenCalledTimes(2);
+      expect(mockRequest.mock.calls[0][0].url).toBe("https://www.avsubtitles.com/login_do.php");
+      expect(String(mockRequest.mock.calls[1][0].url)).toContain("/search_results.php?search=IPX-743");
+    });
+
+    it("搜索前登录失败不阻塞搜索，本次按访客继续", async () => {
+      mockRequest
+        .mockResolvedValueOnce(LOGIN_WRONG)
+        .mockResolvedValueOnce({body: emptySearchPageHtml()});
+      const p = new AvSubProvider();
+      p.setAccount("user@example.com", "wrong");
+      await expect(p.search(makeQuery())).resolves.toEqual([]);
+      expect(mockRequest).toHaveBeenCalledTimes(2);
+      expect(p.getAuthStatus().state).toBe("failed");
+    });
+
+    it("下载前自动登录：先 POST login_do.php 再走详情页/下载页/下载", async () => {
+      const zip = makeStoredZip([{name: "IPX-743.zh.srt", text: "1\n00:00:01,000 --> 00:00:02,000\n登录下载\n"}]);
+      mockRequest
+        .mockResolvedValueOnce(LOGIN_OK)
+        .mockResolvedValueOnce({body: detailPageHtml("59404", "20250925151717")})
+        .mockResolvedValueOnce({body: ""})
+        .mockResolvedValueOnce({body: zip});
+      const p = new AvSubProvider();
+      p.setAccount("user@example.com", "pw");
+      const download = await p.download(result());
+      expect(download.fileName).toBe("IPX-743.zh.srt");
+      expect(mockRequest).toHaveBeenCalledTimes(4);
+      expect(mockRequest.mock.calls[0][0].url).toBe("https://www.avsubtitles.com/login_do.php");
+      expect(p.getAuthStatus().state).toBe("logged-in");
+    });
+
+    it("下载前登录失败时直接抛 PROVIDER_AUTH_FAILED，不继续发下载请求", async () => {
+      mockRequest.mockResolvedValueOnce(LOGIN_WRONG);
+      const p = new AvSubProvider();
+      p.setAccount("user@example.com", "wrong");
+      await expect(p.download(result())).rejects.toMatchObject({code: "PROVIDER_AUTH_FAILED"});
+      expect(mockRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it("登录后下载遇到 403/网页时强制重登并重试一次", async () => {
+      const html403 = new TextEncoder().encode("<html><body>403 Forbidden</body></html>").buffer;
+      const zip = makeStoredZip([{name: "IPX-743.zh.srt", text: "1\n00:00:01,000 --> 00:00:02,000\n重试成功\n"}]);
+      mockRequest
+        .mockResolvedValueOnce(LOGIN_OK)
+        .mockResolvedValueOnce({body: detailPageHtml("59404", "20250925151717")})
+        .mockResolvedValueOnce({body: ""})
+        .mockResolvedValueOnce({body: html403, finalUrl: "https://www.avsubtitles.com/error_403.php"})
+        .mockResolvedValueOnce(LOGIN_OK)
+        .mockResolvedValueOnce({body: detailPageHtml("59404", "20250925151717")})
+        .mockResolvedValueOnce({body: ""})
+        .mockResolvedValueOnce({body: zip});
+
+      const p = new AvSubProvider();
+      p.setAccount("user@example.com", "pw");
+      // 先已有登录会话（例如启动预登录或上一次搜索建立的会话），下载时才会触发重登重试。
+      await p.loginNow();
+      const download = await p.download(result());
+      expect(download.fileName).toBe("IPX-743.zh.srt");
+      expect(mockRequest).toHaveBeenCalledTimes(8);
+      expect(mockRequest.mock.calls[4][0].url).toBe("https://www.avsubtitles.com/login_do.php");
+    });
+
+    it("访客下载被限流（HTTP 200 HTML）时把站点原话作为错误提示", async () => {
+      const limitHtml = new TextEncoder().encode(
+        '<html><body>Due to abuse, a download limit has been set temporary.<br/>Unregistered users cannot download more than 5 subtitles a day.<br/>Please try again later or create an account.</body></html>',
+      ).buffer;
+      mockRequest
+        .mockResolvedValueOnce({body: detailPageHtml("59404", "20250925151717")})
+        .mockResolvedValueOnce({body: ""})
+        .mockResolvedValueOnce({body: limitHtml, finalUrl: "https://www.avsubtitles.com/download_sub.php"});
+      const p = new AvSubProvider();
+      let caught: unknown;
+      try {
+        await p.download(result());
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toMatchObject({code: "DOWNLOAD_FAILED"});
+      expect((caught as Error).message).toContain("AVSub 下载受限");
+      expect((caught as Error).message).toContain("download limit");
+      expect((caught as Error).message).toContain("create an account");
+    });
+
+    it("访客下载跳转到 error_403.php 时提示会话校验失败而不是笼统的无效文件", async () => {
+      const page = new TextEncoder().encode("<html><body>Error! The page you're looking for doesn't exist (403).</body></html>").buffer;
+      mockRequest
+        .mockResolvedValueOnce({body: detailPageHtml("59404", "20250925151717")})
+        .mockResolvedValueOnce({body: ""})
+        .mockResolvedValueOnce({body: page, finalUrl: "https://www.avsubtitles.com/error_403.php"});
+      const p = new AvSubProvider();
+      await expect(p.download(result())).rejects.toMatchObject({
+        code: "DOWNLOAD_FAILED",
+        message: expect.stringContaining("会话校验失败"),
+      });
+    });
   });
 });

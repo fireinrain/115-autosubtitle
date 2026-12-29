@@ -37,6 +37,29 @@ export interface ShortcutSettings {
   enabled: boolean;
 }
 
+/**
+ * 字幕来源账号（目前仅 AVSub）。仅保存在本机浏览器（Tampermonkey/GM 存储），
+ * 不参与跨播放域名同步，也不会写入日志。留空时按访客请求。
+ */
+export interface AvsubAccountSettings {
+  username: string;
+  password: string;
+}
+
+export interface AccountSettings {
+  avsub: AvsubAccountSettings;
+}
+
+/**
+ * 自动上传字幕到 115 目录（仅 115.com 播放页生效）。
+ * - enabled：在「字幕」页点击「使用」/「复用」后，把字幕文件上传到当前视频所在目录；
+ * - uploadAllSameCode：额外按番号搜索 115 中的目录，贪婪匹配目录名包含番号的文件夹并逐个上传。
+ */
+export interface UploadSettings {
+  enabled: boolean;
+  uploadAllSameCode: boolean;
+}
+
 export interface GlobalSettings {
     /** 设置结构版本，用于区分「旧默认值」与用户显式选择。 */
     settingsVersion: number;
@@ -50,6 +73,8 @@ export interface GlobalSettings {
   cache: CacheSettings;
   providers: Record<string, ProviderSettings>;
   shortcuts: ShortcutSettings;
+  accounts: AccountSettings;
+  upload: UploadSettings;
   debug: boolean;
 }
 
@@ -83,6 +108,8 @@ export const DEFAULT_SETTINGS: GlobalSettings = {
   cache: { maxBytes: 200 * 1024 * 1024, cleanupAfterDays: 90 },
   providers: {},
   shortcuts: { enabled: true },
+  accounts: { avsub: { username: "", password: "" } },
+  upload: { enabled: false, uploadAllSameCode: false },
   debug: false,
 };
 
@@ -145,6 +172,21 @@ export class SettingsService {
       cache: { ...DEFAULT_SETTINGS.cache, ...raw.cache },
       shortcuts: { ...DEFAULT_SETTINGS.shortcuts, ...raw.shortcuts },
       providers: raw.providers ?? {},
+      accounts: {
+        ...DEFAULT_SETTINGS.accounts,
+        ...raw.accounts,
+        avsub: {
+          ...DEFAULT_SETTINGS.accounts.avsub,
+          ...raw.accounts?.avsub,
+        },
+      },
+      upload: {
+        ...DEFAULT_SETTINGS.upload,
+        ...raw.upload,
+        // 两个开关都必须是显式 true 才生效。
+        enabled: raw.upload?.enabled === true,
+        uploadAllSameCode: raw.upload?.uploadAllSameCode === true,
+      },
     };
   }
 

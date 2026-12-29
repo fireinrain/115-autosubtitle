@@ -61,20 +61,45 @@ export class PlayerController {
   }
 
     /**
-     * 原生全屏元素如果是 `<video>` 本身，overlay 作为兄弟节点不会被合成到全屏层。
-     * 这里不猜测 115 的全屏实现，只在真实 fullscreenElement 不包含 overlayHost 时提示。
+     * 全屏时浏览器只渲染 `document.fullscreenElement` 子树：
+     * - 新版 115「桌面全屏」的 fullscreenElement 就是 video 的直接父容器（overlayHost）；
+     * - 若全屏元素是包含 video 的其他容器，把 overlay 临时移入该容器；
+     * - 只有 video 自身全屏时，自定义 DOM overlay 无法显示，才提示不支持。
+     * 退出全屏后恢复挂载到播放器上下文提供的 overlayHost。
      */
     private handleFullscreenChange = (): void => {
-        const fullscreen = document.fullscreenElement;
         const context = this.currentContext;
-        if (!fullscreen || !context) return;
-        if (fullscreen === context.overlayHost || fullscreen.contains(context.overlayHost)) return;
-        this.events.onOverlayUnsupported?.(
-            fullscreen === context.video
-                ? "当前为 video 原生全屏，自定义字幕层不会显示"
-                : "当前全屏元素不包含字幕层",
-        );
+        if (!context) return;
+        const {host, warning} = this.resolveOverlayHost(context);
+        if (warning) {
+            this.events.onOverlayUnsupported?.(warning);
+            return;
+        }
+        if (host) this.syncOverlayHost(host);
     };
+
+    /** 根据当前全屏状态决定 overlay 应挂载到的宿主。 */
+    private resolveOverlayHost(context: PlayerContext): { host: HTMLElement | null; warning?: string } {
+        const fullscreen = document.fullscreenElement;
+        if (!fullscreen) return {host: context.overlayHost};
+        if (fullscreen === context.video) {
+            return {host: null, warning: "当前为 video 原生全屏，自定义字幕层不会显示"};
+        }
+        if (fullscreen.contains(context.overlayHost)) return {host: context.overlayHost};
+        if (fullscreen instanceof HTMLElement && fullscreen.contains(context.video)) {
+            return {host: fullscreen};
+        }
+        return {host: null, warning: "当前全屏元素不包含字幕层"};
+    }
+
+    /** 挂载或迁移 overlay；迁移后必须重新应用样式并渲染当前 Cue。 */
+    private syncOverlayHost(host: HTMLElement): void {
+        if (this.renderer.isMountedIn(host)) return;
+        this.renderer.mount(host);
+        if (this.settings) this.renderer.setStyle(this.settings.style);
+        this.renderer.setVisible(this.subtitleVisible);
+        this.refresh();
+    }
 
   private handleContext(ctx: PlayerContext | null): void {
     if (!ctx) {
@@ -94,7 +119,14 @@ export class PlayerController {
    * 否则面板会一直停留在“文件未知 / 番号未识别”。
    */
   private refreshIdentity(ctx: PlayerContext): void {
+    const previousHost = this.currentContext?.overlayHost ?? null;
     this.currentContext = ctx;
+    // 同一个 video 的宿主可能变化（例如 115 切换全屏/重排 DOM 后重建了父容器），
+    // 必须把 overlay 迁移到新宿主，否则会继续挂在已脱离全屏子树的旧节点里。
+    if (previousHost !== ctx.overlayHost) {
+      const {host, warning} = this.resolveOverlayHost(ctx);
+      if (!warning && host) this.syncOverlayHost(host);
+    }
     const next = this.identityService.resolve(ctx.metadata);
     const prev = this.currentIdentity;
     if (
@@ -154,9 +186,8 @@ export class PlayerController {
     if (myGen !== this.generation) return;
 
     this.currentContext = ctx;
-    this.renderer.mount(ctx.overlayHost);
-    this.renderer.setVisible(this.subtitleVisible);
-    if (this.settings) this.renderer.setStyle(this.settings.style);
+    const {host} = this.resolveOverlayHost(ctx);
+    this.syncOverlayHost(host ?? ctx.overlayHost);
       // 115 切换视频时 URL/标题会先变，src 和 metadata 随后才就绪。
       // 记录当前是否已有可用元数据，供自动搜索判断“现在搜索是否已经安全”。
       this.mediaMetadataReady = ctx.video.readyState >= 1;

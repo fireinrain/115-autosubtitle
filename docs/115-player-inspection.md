@@ -76,11 +76,11 @@
 
 ## 5. 全屏
 
-`TODO(REAL-115-VERIFICATION)`
-
-- 尚未实测原生全屏进入的是 `video`、`#js-video_box` 还是页面根节点。
-- 若全屏元素是 `video` 本身，当前挂在 `#js-video_box` 下的 overlay 不会显示，需要回退方案。
-- 代码已增加 `fullscreenchange` 检测：全屏元素不包含 overlay 宿主时 toast 提示，不再静默无字幕；TextTrack 回退仍未实现。
+- 新版播放页（`115.com/players/video/*`）已实测见 5.2：点击「桌面全屏」时 `document.fullscreenElement` 是 `video` 的直接父容器
+  （`div.relative.w-full.h-full.bg-black.overflow-hidden.@container/player.group`），不是 `<video>` 本身；
+  overlay 必须挂在该容器内，退出全屏后仍保留。
+- 旧版 `115vod.com` 的全屏元素仍未实测；若全屏元素是 `<video>` 本身，overlay 无法显示时给出提示，TextTrack 回退仍未实现。
+- 代码保留 `fullscreenchange` 处理：video 自身全屏时 toast 提示；全屏元素包含 video 但不包含 overlayHost 时临时迁移 overlay，退出后恢复。
 
 ### 5.1 新版播放页全屏时字幕面板不可见（2026-12-27 修复，待复验）
 
@@ -93,6 +93,27 @@
   防止 115 重绘把宿主移出 DOM。overlay 仍挂在播放器容器（`overlayHost`）内，不受影响。
 - 待复验：新版桌面全屏下打开面板/弹窗/toast 是否正常显示；退出全屏后回落到 body；
   旧版 `115vod.com` 全屏元素仍未实测。
+
+### 5.2 新版播放页「桌面全屏」时字幕不显示（2026-12-30 已定位并修复）
+
+- 现象（用户反馈）：在 `https://115.com/players/video/d0zdqyjz8vuh8x5a7?...` 点击「桌面全屏」后，
+  非全屏时能看到的字幕在全屏下消失；退出全屏后恢复。
+- 实测证据（2026-12-30，Chrome + CDP，真实播放页面）：
+  - 点击「桌面全屏」后 `document.fullscreenElement` 是 `video` 的直接父容器
+    `div.relative.w-full.h-full.bg-black.overflow-hidden.@container/player.group`，`innerWidth/innerHeight` 变为 `1680×994`。
+  - 修复前 overlay 宿主却是外层布局容器 `div.jsx-...relative.bg-black.transition-all.duration-300.aspect-video`
+    （`.userscript-subtitle-root` 的父节点）。进入全屏后该外层容器不在 `fullscreenElement` 子树内，
+    因此浏览器不渲染它，`overlayConnected=true` 但 `fsContainsOverlay=false`，字幕不可见。
+  - 原因：`resolveModernPlayerRoot()` 原先只有在 `video.parentElement` 内已渲染出 `button` / `[class*="bottom-0"]`
+    控制栏时才使用直接父容器；初次加载/控制栏自动卸载时父容器里没有这些节点，于是退回 `closest('div[class*="aspect-video"]')`。
+- 修复：
+  - `resolveModernPlayerRoot()` 始终优先返回 `video.parentElement`（非 `body`/`html`），`aspect-video` 只作为父节点缺失时的回退。
+  - `PlayerController` 在同一个 `video` 的 `overlayHost` 变化时迁移 overlay 并重新渲染当前 Cue；`fullscreenchange` 时若全屏元素包含 video
+    但不包含 overlayHost，临时移入全屏元素，退出后恢复。
+- 实测验证（2026-12-30，修复后构建注入同一真实页面，暂停在 t=60s）：
+  - 桌面全屏后 `overlay.parentElement === document.fullscreenElement`，`fs.contains(overlay) === true`；
+  - 字幕行 rect 位于 `1680×994` 视口内（约 `x=497, y=836, w=685, h=77`），截图确认字幕可见；
+  - `document.exitFullscreen()` 后 overlay 仍挂回 video 直接父容器，字幕继续显示。
 
 ## 6. 视频切换
 
@@ -159,7 +180,7 @@
 - 开发模式运行在页面上下文，`GM_setValue` / `GM_xmlhttpRequest` 不可用：
   - 设置存储退回 `localStorage`（仅开发模式，生产仍走 GM 存储）；
   - 在线字幕搜索在开发模式下会失败，需要安装构建产物验证。
-- 「桌面全屏」仍未实测；「网页全屏」已在新旧播放页验证。2026-11-03 尝试启动 Chrome 远程调试时
-  DevTools HTTP 端点不可用，未完成检查。见第 5 节。
+- 新版播放页「桌面全屏」已于 2026-12-30 实测（`fullscreenElement` 为 video 直接父容器，overlay 需挂在该容器内，见 5.2）；
+  「网页全屏」已在新旧播放页验证；旧版 `115vod.com` 的桌面全屏仍未实测。
 - ASS/SSA 默认转换为只含时间轴和纯文本的 VTT；样式表、定位、动画、卡拉 OK、绘图和完整排版不保留（缓存格式显示为 VTT）。
 - 更多优化项与优先级见 `docs/optimization-backlog.md`。

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         115 AutoSubtitle
 // @namespace    https://greasyfork.org/zh-CN/scripts/603548
-// @version      0.3.7
+// @version      0.3.8
 // @author       fireinrain
 // @description  115 网盘 / 115 视频播放器字幕助手。支持按番号 / 文件名自动搜索在线字幕，自建字幕叠加层显示，本地 IndexedDB 缓存，多字幕源（迅雷字幕、SubtitleCat、AVSub）并行搜索，结果按来源分 Tab 查看。
 // @license      MIT License
@@ -121,7 +121,7 @@
 		}
 		resolveModernPlayerRoot(video) {
 			const parent = video.parentElement;
-			if (parent && (parent.querySelector("button") || parent.querySelector("[class*=\"bottom-0\"]"))) return parent;
+			if (parent && parent !== document.body && parent !== document.documentElement) return parent;
 			return video.closest("div[class*=\"aspect-video\"]") ?? parent ?? document.body;
 		}
 		findVisibleVideo() {
@@ -539,6 +539,9 @@
 		}
 		isVisible() {
 			return this.visible;
+		}
+		isMountedIn(host) {
+			return this.host === host && !!this.container?.isConnected;
 		}
 		setPositioningMode(enabled, onCommit) {
 			this.positioning = enabled;
@@ -1101,12 +1104,36 @@
 			if (initial) this.handleContext(initial);
 		}
 		handleFullscreenChange = () => {
-			const fullscreen = document.fullscreenElement;
 			const context = this.currentContext;
-			if (!fullscreen || !context) return;
-			if (fullscreen === context.overlayHost || fullscreen.contains(context.overlayHost)) return;
-			this.events.onOverlayUnsupported?.(fullscreen === context.video ? "当前为 video 原生全屏，自定义字幕层不会显示" : "当前全屏元素不包含字幕层");
+			if (!context) return;
+			const { host, warning } = this.resolveOverlayHost(context);
+			if (warning) {
+				this.events.onOverlayUnsupported?.(warning);
+				return;
+			}
+			if (host) this.syncOverlayHost(host);
 		};
+		resolveOverlayHost(context) {
+			const fullscreen = document.fullscreenElement;
+			if (!fullscreen) return { host: context.overlayHost };
+			if (fullscreen === context.video) return {
+				host: null,
+				warning: "当前为 video 原生全屏，自定义字幕层不会显示"
+			};
+			if (fullscreen.contains(context.overlayHost)) return { host: context.overlayHost };
+			if (fullscreen instanceof HTMLElement && fullscreen.contains(context.video)) return { host: fullscreen };
+			return {
+				host: null,
+				warning: "当前全屏元素不包含字幕层"
+			};
+		}
+		syncOverlayHost(host) {
+			if (this.renderer.isMountedIn(host)) return;
+			this.renderer.mount(host);
+			if (this.settings) this.renderer.setStyle(this.settings.style);
+			this.renderer.setVisible(this.subtitleVisible);
+			this.refresh();
+		}
 		handleContext(ctx) {
 			if (!ctx) {
 				this.detach();
@@ -1119,7 +1146,12 @@
 			this.attach(ctx);
 		}
 		refreshIdentity(ctx) {
+			const previousHost = this.currentContext?.overlayHost ?? null;
 			this.currentContext = ctx;
+			if (previousHost !== ctx.overlayHost) {
+				const { host, warning } = this.resolveOverlayHost(ctx);
+				if (!warning && host) this.syncOverlayHost(host);
+			}
 			const next = this.identityService.resolve(ctx.metadata);
 			const prev = this.currentIdentity;
 			if (prev && prev.videoKey === next.videoKey && prev.code === next.code && prev.originalFileName === next.originalFileName) return;
@@ -1154,9 +1186,8 @@
 			await this.detach();
 			if (++this.generation !== this.generation) return;
 			this.currentContext = ctx;
-			this.renderer.mount(ctx.overlayHost);
-			this.renderer.setVisible(this.subtitleVisible);
-			if (this.settings) this.renderer.setStyle(this.settings.style);
+			const { host } = this.resolveOverlayHost(ctx);
+			this.syncOverlayHost(host ?? ctx.overlayHost);
 			this.mediaMetadataReady = ctx.video.readyState >= 1;
 			const identity = this.identityService.resolve(ctx.metadata);
 			this.currentIdentity = identity;

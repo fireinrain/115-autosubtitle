@@ -41,6 +41,75 @@ describe("parseModernPlayerUrl", () => {
     });
 });
 
+describe("M115VideoAdapter modern overlayHost", () => {
+    const adapter = new M115VideoAdapter();
+
+    beforeEach(() => {
+        document.body.innerHTML = "";
+    });
+
+    afterEach(() => {
+        document.body.innerHTML = "";
+    });
+
+    function resolveRoot(video: HTMLVideoElement): HTMLElement {
+        const internals = adapter as unknown as {
+            resolveModernPlayerRoot(video: HTMLVideoElement): HTMLElement;
+        };
+        return internals.resolveModernPlayerRoot(video);
+    }
+
+    function mockRect(el: Element, width: number, height: number): void {
+        Object.defineProperty(el, "getBoundingClientRect", {
+            configurable: true,
+            value: () => ({
+                x: 0, y: 0, top: 0, left: 0, right: width, bottom: height,
+                width, height,
+                toJSON: () => ({}),
+            }),
+        });
+    }
+
+    it("即使控制栏尚未渲染，overlayHost 也必须是 video 的直接父容器（桌面全屏元素）", () => {
+        document.body.innerHTML = `
+          <div class="jsx-1 relative bg-black transition-all duration-300 aspect-video">
+            <div class="relative w-full h-full bg-black overflow-hidden @container/player group">
+              <video class="w-full h-full object-contain"></video>
+            </div>
+          </div>
+        `;
+        const video = document.querySelector("video")!;
+        const playerRoot = video.parentElement!;
+        const layoutWrapper = playerRoot.parentElement!;
+        mockRect(video, 856, 482);
+
+        // 故意不在 playerRoot 内放任何 button / bottom-0 控制栏节点，
+        // 复现真实页面初始加载时控制栏尚未渲染的情况。
+        expect(playerRoot.querySelector("button")).toBeNull();
+        expect(playerRoot.querySelector('[class*="bottom-0"]')).toBeNull();
+
+        const host = resolveRoot(video);
+        expect(host).toBe(playerRoot);
+        expect(host).not.toBe(layoutWrapper);
+        expect(host.contains(video)).toBe(true);
+    });
+
+    it("控制栏已渲染时同样使用 video 的直接父容器", () => {
+        document.body.innerHTML = `
+          <div class="aspect-video">
+            <div class="relative w-full h-full bg-black overflow-hidden @container/player group">
+              <video></video>
+              <button aria-label="桌面全屏"></button>
+            </div>
+          </div>
+        `;
+        const video = document.querySelector("video")!;
+        mockRect(video, 856, 482);
+
+        expect(resolveRoot(video)).toBe(video.parentElement);
+    });
+});
+
 describe("M115VideoAdapter legacy fileId fallback", () => {
     const adapter = new M115VideoAdapter();
 

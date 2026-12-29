@@ -97,9 +97,16 @@ export class M115VideoAdapter implements PlayerAdapter {
         };
     }
 
+    /**
+     * 新版播放页 video 的直接父容器就是播放器渲染层（`bg-black overflow-hidden @container/player`）。
+     *
+     * 2026-12-30 真实页面实测：点击「桌面全屏」后 `document.fullscreenElement` 正是该直接父容器，
+     * 因此 overlay 必须挂在这里；不能再因为控制栏尚未渲染（父容器里暂时没有 button）就退回外层
+     * `aspect-video` 布局容器——原生全屏只渲染 fullscreenElement 子树，挂在外层会在全屏时完全不可见。
+     */
     private resolveModernPlayerRoot(video: HTMLVideoElement): HTMLElement {
         const parent = video.parentElement;
-        if (parent && (parent.querySelector("button") || parent.querySelector('[class*="bottom-0"]'))) {
+        if (parent && parent !== document.body && parent !== document.documentElement) {
             return parent;
         }
         return (

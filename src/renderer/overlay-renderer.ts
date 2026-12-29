@@ -86,6 +86,11 @@ export class OverlayRenderer {
     return this.visible;
   }
 
+  /** overlay 当前是否确实挂载在指定宿主上（宿主被 React 移除后 isConnected 为 false）。 */
+  isMountedIn(host: HTMLElement): boolean {
+    return this.host === host && !!this.container?.isConnected;
+  }
+
     /**
      * 进入拖动定位模式。
      *

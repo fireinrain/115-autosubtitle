@@ -109,6 +109,56 @@ describe("SubtitlePanel accessibility", () => {
         expect(callbacks.onSelectResult).toHaveBeenCalledTimes(1);
     });
 
+    it("在线结果点击使用后对应行背景高亮，切换使用另一条时高亮跟随切换", async () => {
+        const {panel, root} = await mountPanel();
+        const first = {
+            providerId: "xunlei",
+            sourceId: "source-1",
+            title: "ABC-123.srt",
+            format: "srt" as const,
+        };
+        const second = {
+            providerId: "subtitlecat",
+            sourceId: "source-2",
+            title: "ABC-123 中文字幕.srt",
+            format: "srt" as const,
+        };
+        panel.setProgress({
+            providerStates: {},
+            results: [first, second],
+            done: true,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 30));
+
+        const rows = () => [...root.querySelectorAll<HTMLElement>(".tab-pane .result")];
+        expect(rows()).toHaveLength(2);
+        expect(root.querySelector(".result.active")).toBeNull();
+
+        // 模拟应用层：下载/缓存成功后应用字幕并标记选中的在线结果。
+        panel.setCurrentSubtitle(first.title, "sub-1");
+        panel.setActiveResult(first);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        let activeRows = root.querySelectorAll<HTMLElement>(".result.active");
+        expect(activeRows).toHaveLength(1);
+        expect(activeRows[0]?.querySelector(".result-title")?.textContent).toBe("ABC-123.srt");
+        expect(activeRows[0]?.querySelector(".badge-active")?.textContent).toBe("使用中");
+        expect(activeRows[0]?.querySelector<HTMLButtonElement>(".btn-active")?.textContent).toBe("已使用");
+        expect(activeRows[0]?.querySelector<HTMLButtonElement>(".btn-active")?.disabled).toBe(true);
+
+        panel.setCurrentSubtitle(second.title, "sub-2");
+        panel.setActiveResult(second);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        activeRows = root.querySelectorAll<HTMLElement>(".result.active");
+        expect(activeRows).toHaveLength(1);
+        expect(activeRows[0]?.querySelector(".result-title")?.textContent).toBe("ABC-123 中文字幕.srt");
+
+        // 切换到本地导入字幕（无在线来源）时旧高亮清掉。
+        panel.setCurrentSubtitle("本地字幕.srt", "sub-3");
+        panel.setActiveResult(null);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(root.querySelector(".result.active")).toBeNull();
+    });
+
     it("showConfirm 返回 Promise 并由按钮结束", async () => {
         const {panel, root} = await mountPanel();
         const promise = panel.showConfirm("确定继续？");
@@ -948,6 +998,7 @@ describe("SubtitlePanel 信息架构重排", () => {
         const texts = buttonTexts(root);
         expect(texts).toContain("搜索");
         expect(texts).toContain("导入本地字幕");
+        expect(texts).toContain("缓存字幕管理");
         expect(texts).not.toContain("关闭字幕");
         expect(root.textContent).not.toContain("无缓存自动搜");
         // 独立的「当前字幕：xxx」块已移除，改由已缓存列表的「使用中」高亮承担。
@@ -1095,15 +1146,15 @@ describe("SubtitlePanel 信息架构重排", () => {
         expect(sectionTitles(root)).toEqual(["缓存概况", "缓存字幕（1）", "维护", "危险操作"]);
         const texts = buttonTexts(root);
         expect(texts).toEqual(expect.arrayContaining([
+            "缓存字幕管理",
             "缓存字幕去重",
             "清理未使用缓存",
-            "导出全部",
-            "导出所选",
             "一键清空全部缓存",
-            "导出",
-            "查看",
-            "删除",
         ]));
+        // 缓存 Tab 内不再平铺列表与批量导出，统一放进独立管理窗口。
+        expect(texts).not.toContain("导出全部");
+        expect(texts).not.toContain("导出所选");
+        expect(root.querySelector(".cache-result")).toBeNull();
         expect(texts).not.toContain("刷新同步索引");
         expect(texts).not.toContain("补齐来源信息");
         expect(texts).not.toContain("清理远程索引");
@@ -1112,9 +1163,16 @@ describe("SubtitlePanel 信息架构重排", () => {
             .find((el) => el.textContent === "一键清空全部缓存");
         expect(clearBtn?.className).toContain("btn-danger");
         expect(clearBtn?.closest(".section")?.querySelector(".section-title")?.textContent).toBe("危险操作");
+
+        // 缓存 Tab 里的「缓存字幕管理」同样打开独立侧边窗口，不把列表平铺在 Tab 内。
+        [...root.querySelectorAll<HTMLButtonElement>(".body button")]
+            .find((el) => el.textContent === "缓存字幕管理")!.click();
+        await flush();
+        expect(root.querySelector(".cache-drawer.open .cache-result")).not.toBeNull();
+        expect(root.querySelector(".tab-pane .cache-result")).toBeNull();
     });
 
-    it("缓存列表展示全部视频的字幕（按最近使用排序）、元数据与使用中标记", async () => {
+    it("字幕页「缓存字幕管理」按钮打开侧边管理窗口，按最近使用展示全部视频缓存与使用中标记", async () => {
         const {panel, root} = await mountPanel();
         panel.setCurrentSubtitle("ABC-123.srt", "sub-1");
         panel.setCachedSubtitles([cacheRecord({}) as never]);
@@ -1125,11 +1183,19 @@ describe("SubtitlePanel 信息架构重排", () => {
         ] as never);
         await flush();
 
-        tab(root, "缓存").click();
+        const openButton = root.querySelector<HTMLButtonElement>(
+            'button[aria-label="打开缓存字幕管理"]',
+        )!;
+        expect(openButton.textContent).toBe("缓存字幕管理");
+        openButton.click();
         await flush();
 
-        expect(sectionTitles(root)).toContain("缓存字幕（3）");
-        const rows = [...root.querySelectorAll<HTMLElement>(".cache-result")];
+        const drawer = root.querySelector<HTMLElement>(".cache-drawer.open");
+        expect(drawer).not.toBeNull();
+        expect(drawer?.querySelector(".title")?.textContent).toBe("缓存字幕管理");
+        expect(drawer?.querySelector<HTMLInputElement>('input[aria-label="搜索缓存字幕"]')).not.toBeNull();
+        expect(drawer?.querySelector(".info")?.textContent).toContain("共 3 条缓存");
+        const rows = [...drawer!.querySelectorAll<HTMLElement>(".cache-result")];
         expect(rows).toHaveLength(3);
         // 最近使用的排在最前，且当前字幕显示「使用中」
         expect(rows[0]?.querySelector(".result-title")?.textContent).toBe("ABC-123.srt");
@@ -1139,20 +1205,130 @@ describe("SubtitlePanel 信息架构重排", () => {
         expect(rows[1]?.querySelector(".badge-active")).toBeNull();
         expect(rows[2]?.querySelector(".result-title")?.textContent).toBe("OLD-001.srt");
         expect(root.textContent).not.toContain("可用字幕");
+        // 主面板保持打开；关闭按钮只收起管理窗口。
+        expect(root.querySelector(".panel.open")).not.toBeNull();
+        drawer?.querySelector<HTMLButtonElement>('button[aria-label="关闭缓存字幕管理"]')?.click();
+        expect(root.querySelector(".cache-drawer.open")).toBeNull();
+        expect(root.querySelector(".panel.open")).not.toBeNull();
     });
 
-    it("缓存列表单行「导出」「查看」「删除」分别触发对应回调，不误触批量导出", async () => {
+    it("缓存管理窗口每页 20 条，支持上下翻页并显示页码", async () => {
+        const {panel, root} = await mountPanel();
+        const records = Array.from({length: 45}, (_, index) =>
+            cacheRecord({
+                id: `sub-${index}`,
+                title: `TITLE-${String(index).padStart(2, "0")}.srt`,
+                code: `TITLE-${String(index).padStart(2, "0")}`,
+                lastUsedAt: 1000 - index,
+            }),
+        );
+        panel.setAllCachedSubtitles(records as never);
+        await flush();
+        root.querySelector<HTMLButtonElement>('button[aria-label="打开缓存字幕管理"]')!.click();
+        await flush();
+
+        const drawer = root.querySelector<HTMLElement>(".cache-drawer")!;
+        const rows = () => [...drawer.querySelectorAll<HTMLElement>(".cache-result")];
+        const prev = () => drawer.querySelector<HTMLButtonElement>('button[aria-label="上一页缓存字幕"]')!;
+        const next = () => drawer.querySelector<HTMLButtonElement>('button[aria-label="下一页缓存字幕"]')!;
+        expect(rows()).toHaveLength(20);
+        expect(rows()[0]?.querySelector(".result-title")?.textContent).toBe("TITLE-00.srt");
+        expect(drawer.querySelector(".cache-page-info")?.textContent).toBe("第 1 / 3 页");
+        expect(prev().disabled).toBe(true);
+        expect(next().disabled).toBe(false);
+
+        next().click();
+        await flush();
+        expect(rows()).toHaveLength(20);
+        expect(rows()[0]?.querySelector(".result-title")?.textContent).toBe("TITLE-20.srt");
+        expect(drawer.querySelector(".cache-page-info")?.textContent).toBe("第 2 / 3 页");
+        expect(prev().disabled).toBe(false);
+
+        next().click();
+        await flush();
+        expect(rows()).toHaveLength(5);
+        expect(rows()[0]?.querySelector(".result-title")?.textContent).toBe("TITLE-40.srt");
+        expect(drawer.querySelector(".cache-page-info")?.textContent).toBe("第 3 / 3 页");
+        expect(next().disabled).toBe(true);
+
+        prev().click();
+        await flush();
+        expect(drawer.querySelector(".cache-page-info")?.textContent).toBe("第 2 / 3 页");
+        expect(rows()).toHaveLength(20);
+    });
+
+    it("缓存管理窗口搜索不区分大小写，命中后回到第一页，清空后恢复全部", async () => {
+        const {panel, root} = await mountPanel();
+        const records = [
+            ...Array.from({length: 25}, (_, index) =>
+                cacheRecord({
+                    id: `other-${index}`,
+                    title: `OTHER-${index}.srt`,
+                    code: `OTHER-${index}`,
+                    lastUsedAt: 2000 - index,
+                }),
+            ),
+            cacheRecord({id: "abc-1", title: "AbC-123.ZH.srt", code: "ABC-123", lastUsedAt: 100}),
+            cacheRecord({id: "abc-2", title: "字幕 ABC-456 中文.srt", code: "ABC-456", lastUsedAt: 99}),
+        ];
+        panel.setAllCachedSubtitles(records as never);
+        await flush();
+        root.querySelector<HTMLButtonElement>('button[aria-label="打开缓存字幕管理"]')!.click();
+        await flush();
+
+        const drawer = root.querySelector<HTMLElement>(".cache-drawer")!;
+        const input = drawer.querySelector<HTMLInputElement>('input[aria-label="搜索缓存字幕"]')!;
+        // 先翻到第 2 页，确认搜索会重置页码。
+        drawer.querySelector<HTMLButtonElement>('button[aria-label="下一页缓存字幕"]')!.click();
+        await flush();
+        expect(drawer.querySelector(".cache-page-info")?.textContent).toBe("第 2 / 2 页");
+
+        input.value = "abc";
+        input.dispatchEvent(new Event("input", {bubbles: true}));
+        await flush();
+        const rows = [...drawer.querySelectorAll<HTMLElement>(".cache-result")];
+        expect(rows.map((row) => row.querySelector(".result-title")?.textContent)).toEqual([
+            "AbC-123.ZH.srt",
+            "字幕 ABC-456 中文.srt",
+        ]);
+        expect(drawer.querySelector(".info")?.textContent).toContain("共 27 条缓存 · 匹配 2 条");
+        expect(drawer.querySelector(".cache-page-info")?.textContent).toBe("第 1 / 1 页");
+        expect(drawer.querySelector<HTMLButtonElement>('button[aria-label="上一页缓存字幕"]')?.disabled).toBe(true);
+        expect(drawer.querySelector<HTMLButtonElement>('button[aria-label="下一页缓存字幕"]')?.disabled).toBe(true);
+
+        // 番号 / 来源名也参与搜索，且大小写不敏感；27 条匹配结果分 2 页展示。
+        input.value = "迅雷";
+        input.dispatchEvent(new Event("input", {bubbles: true}));
+        await flush();
+        expect(drawer.querySelector(".info")?.textContent).toContain("匹配 27 条");
+        expect(drawer.querySelectorAll(".cache-result")).toHaveLength(20);
+        expect(drawer.querySelector(".cache-page-info")?.textContent).toBe("第 1 / 2 页");
+
+        input.value = "zzz-not-found";
+        input.dispatchEvent(new Event("input", {bubbles: true}));
+        await flush();
+        expect(drawer.querySelectorAll(".cache-result")).toHaveLength(0);
+        expect(drawer.querySelector(".empty")?.textContent).toContain("没有找到匹配「zzz-not-found」的缓存字幕");
+
+        drawer.querySelector<HTMLButtonElement>('button[aria-label="清空缓存搜索"]')!.click();
+        await flush();
+        expect(input.value).toBe("");
+        expect(drawer.querySelectorAll(".cache-result")).toHaveLength(20);
+        expect(drawer.querySelector(".cache-page-info")?.textContent).toBe("第 1 / 2 页");
+    });
+
+    it("缓存管理窗口单行「导出」「查看」「删除」分别触发对应回调，不误触批量导出", async () => {
         const {panel, root, callbacks} = await mountPanel();
         const record = cacheRecord({id: "sub-keep", title: "KEEP-100.srt", code: "KEEP-100"});
         panel.setAllCachedSubtitles([record as never]);
         panel.setCacheSummary({count: 1, bytes: 1024});
         await flush();
 
-        tab(root, "缓存").click();
+        root.querySelector<HTMLButtonElement>('button[aria-label="打开缓存字幕管理"]')!.click();
         await flush();
 
-        const row = root.querySelector<HTMLElement>(".cache-result");
-        const buttons = [...row!.querySelectorAll<HTMLButtonElement>("button")];
+        const row = root.querySelector<HTMLElement>(".cache-drawer .cache-result")!;
+        const buttons = [...row.querySelectorAll<HTMLButtonElement>("button")];
         const find = (label: string): HTMLButtonElement | undefined =>
             buttons.find((el) => el.textContent === label);
         find("导出")?.click();
@@ -1171,7 +1347,7 @@ describe("SubtitlePanel 信息架构重排", () => {
         expect(callbacks.onExportAll).not.toHaveBeenCalled();
     });
 
-    it("缓存列表勾选与全选联动「导出所选（N）」，仅导出勾选的记录", async () => {
+    it("缓存管理窗口勾选与全选联动「导出所选（N）」，仅导出勾选的记录", async () => {
         const {panel, root, callbacks} = await mountPanel();
         const a = cacheRecord({id: "sub-a", title: "A.srt", lastUsedAt: 3});
         const b = cacheRecord({id: "sub-b", title: "B.srt", lastUsedAt: 2});
@@ -1179,25 +1355,25 @@ describe("SubtitlePanel 信息架构重排", () => {
         panel.setAllCachedSubtitles([a, b, c] as never);
         panel.setCacheSummary({count: 3, bytes: 3072});
         await flush();
-
-        tab(root, "缓存").click();
+        root.querySelector<HTMLButtonElement>('button[aria-label="打开缓存字幕管理"]')!.click();
         await flush();
 
+        const drawer = root.querySelector<HTMLElement>(".cache-drawer")!;
         const exportSelected = (): HTMLButtonElement =>
-            [...root.querySelectorAll<HTMLButtonElement>(".cache-toolbar button")]
+            [...drawer.querySelectorAll<HTMLButtonElement>(".cache-toolbar button")]
                 .find((el) => el.textContent?.startsWith("导出所选"))!;
-        const selectAll = root.querySelector<HTMLInputElement>(".cache-select-all input")!;
+        const selectAll = drawer.querySelector<HTMLInputElement>(".cache-select-all input")!;
         expect(exportSelected().disabled).toBe(true);
         expect(selectAll.checked).toBe(false);
 
-        const rowChecks = [...root.querySelectorAll<HTMLInputElement>(".cache-result input[type='checkbox']")];
+        const rowChecks = [...drawer.querySelectorAll<HTMLInputElement>(".cache-result input[type='checkbox']")];
         expect(rowChecks).toHaveLength(3);
         rowChecks[0]!.click();
         rowChecks[2]!.click();
 
         expect(exportSelected().disabled).toBe(false);
         expect(exportSelected().textContent).toBe("导出所选（2）");
-        expect(root.querySelector(".cache-select-all")?.textContent).toContain("已选 2/3");
+        expect(drawer.querySelector(".cache-select-all")?.textContent).toContain("已选 2/3");
         expect(selectAll.checked).toBe(false);
         expect(selectAll.indeterminate).toBe(true);
         exportSelected().click();
@@ -1206,49 +1382,51 @@ describe("SubtitlePanel 信息架构重排", () => {
 
         // 全选后导出 3 条；再点一次取消全选
         selectAll.click();
-        await flush();
-        expect(root.querySelector<HTMLInputElement>(".cache-select-all input")?.checked).toBe(true);
-        expect(root.querySelector(".cache-toolbar")?.textContent).toContain("导出所选（3）");
-        [...root.querySelectorAll<HTMLButtonElement>(".cache-toolbar button")]
+        expect(exportSelected().disabled).toBe(false);
+        expect(drawer.querySelector<HTMLInputElement>(".cache-select-all input")?.checked).toBe(true);
+        expect(drawer.querySelector(".cache-toolbar")?.textContent).toContain("导出所选（3）");
+        [...drawer.querySelectorAll<HTMLButtonElement>(".cache-toolbar button")]
             .find((el) => el.textContent?.startsWith("导出所选"))!.click();
         expect(callbacks.onExportSubtitles).toHaveBeenLastCalledWith([a, b, c]);
 
-        root.querySelector<HTMLInputElement>(".cache-select-all input")!.click();
-        await flush();
-        expect(root.querySelector(".cache-toolbar")?.textContent).not.toContain("已选");
-        expect([...root.querySelectorAll<HTMLButtonElement>(".cache-toolbar button")]
+        drawer.querySelector<HTMLInputElement>(".cache-select-all input")!.click();
+        expect(drawer.querySelector(".cache-toolbar")?.textContent).not.toContain("已选");
+        expect([...drawer.querySelectorAll<HTMLButtonElement>(".cache-toolbar button")]
             .find((el) => el.textContent?.startsWith("导出所选"))!.disabled).toBe(true);
     });
 
-    it("缓存列表刷新后自动丢弃已删除项的勾选，清空后展示空态", async () => {
+    it("缓存管理窗口刷新后自动丢弃已删除项的勾选，清空后展示空态", async () => {
         const {panel, root, callbacks} = await mountPanel();
         const a = cacheRecord({id: "sub-a", title: "A.srt", lastUsedAt: 2});
         const b = cacheRecord({id: "sub-b", title: "B.srt", lastUsedAt: 1});
         panel.setAllCachedSubtitles([a, b] as never);
         panel.setCacheSummary({count: 2, bytes: 2048});
         await flush();
-
-        tab(root, "缓存").click();
+        root.querySelector<HTMLButtonElement>('button[aria-label="打开缓存字幕管理"]')!.click();
         await flush();
-        root.querySelector<HTMLInputElement>(".cache-result input[type='checkbox']")!.click();
-        expect(root.querySelector(".cache-toolbar")?.textContent).toContain("导出所选（1）");
+
+        const drawer = root.querySelector<HTMLElement>(".cache-drawer")!;
+        drawer.querySelector<HTMLInputElement>(".cache-result input[type='checkbox']")!.click();
+        expect(drawer.querySelector(".cache-toolbar")?.textContent).toContain("导出所选（1）");
 
         // 数据库里 sub-a 被删掉后列表刷新：勾选数要回到 0，不能带着幽灵 id 导出。
         panel.setAllCachedSubtitles([b] as never);
         panel.setCacheSummary({count: 1, bytes: 1024});
         await flush();
-        expect(root.querySelector(".cache-toolbar")?.textContent).not.toContain("已选");
-        const exportSelected = [...root.querySelectorAll<HTMLButtonElement>(".cache-toolbar button")]
+        const drawerAfter = root.querySelector<HTMLElement>(".cache-drawer")!;
+        expect(drawerAfter.querySelector(".cache-toolbar")?.textContent).not.toContain("已选");
+        const exportSelected = [...drawerAfter.querySelectorAll<HTMLButtonElement>(".cache-toolbar button")]
             .find((el) => el.textContent?.startsWith("导出所选"))!;
         expect(exportSelected.disabled).toBe(true);
 
         panel.setAllCachedSubtitles([]);
         panel.setCacheSummary({count: 0, bytes: 0});
         await flush();
-        expect(sectionTitles(root)).toContain("缓存字幕（0）");
-        expect(root.textContent).toContain("还没有缓存字幕");
-        expect(root.querySelector(".cache-result")).toBeNull();
-        const exportAll = [...root.querySelectorAll<HTMLButtonElement>(".cache-toolbar button")]
+        const emptyDrawer = root.querySelector<HTMLElement>(".cache-drawer")!;
+        expect(emptyDrawer.textContent).toContain("还没有缓存字幕");
+        expect(emptyDrawer.querySelector(".cache-result")).toBeNull();
+        expect(emptyDrawer.querySelector(".info")?.textContent).toContain("共 0 条缓存");
+        const exportAll = [...emptyDrawer.querySelectorAll<HTMLButtonElement>(".cache-toolbar button")]
             .find((el) => el.textContent === "导出全部")!;
         expect(exportAll.disabled).toBe(true);
         expect(callbacks.onExportSubtitles).not.toHaveBeenCalled();

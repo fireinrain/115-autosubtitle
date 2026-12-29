@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         115 AutoSubtitle
 // @namespace    https://greasyfork.org/zh-CN/scripts/603548
-// @version      0.3.6
+// @version      0.3.7
 // @author       fireinrain
 // @description  115 网盘 / 115 视频播放器字幕助手。支持按番号 / 文件名自动搜索在线字幕，自建字幕叠加层显示，本地 IndexedDB 缓存，多字幕源（迅雷字幕、SubtitleCat、AVSub）并行搜索，结果按来源分 Tab 查看。
 // @license      MIT License
@@ -2549,6 +2549,7 @@
 	}
 	var STYLE_PREVIEW_SCALE = .4;
 	var STYLE_PREVIEW_SAMPLE = "这是一行中文字幕预览\n第二行：拖动下方滑块查看效果";
+	var CACHE_PAGE_SIZE = 20;
 	var TABS = [
 		{
 			id: "subs",
@@ -2694,6 +2695,39 @@
   .cache-result { padding-left: 6px; padding-right: 4px; }
   .cache-result .result-title-wrap { max-width: 42%; }
   .cache-result .result-meta { padding-left: 22px; }
+  /* 缓存字幕管理：紧挨主面板弹出的独立侧边窗口，列表独立滚动，搜索框与分页固定在上下。 */
+  .cache-drawer {
+    position: fixed; display: none; flex-direction: column;
+    width: min(440px, calc(100vw - 16px)); max-height: min(64vh, 640px);
+    background: var(--ink-0); color: var(--text-1);
+    border: 1px solid var(--rule-strong); border-radius: 10px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .35);
+    font: 13px/1.55 var(--font);
+    color-scheme: dark;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  .cache-drawer.open { display: flex; }
+  .cache-search-row { display: flex; align-items: center; gap: 8px; padding: 0 14px 10px; }
+  .cache-search-row .input { flex: 1; }
+  .cache-drawer-content {
+    display: flex; flex-direction: column; flex: 1; min-height: 0;
+    padding: 0 14px 12px;
+  }
+  .cache-drawer-info { margin-bottom: 8px; }
+  .cache-drawer-list {
+    flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .16) transparent;
+  }
+  .cache-drawer-list::-webkit-scrollbar { width: 8px; }
+  .cache-drawer-list::-webkit-scrollbar-track { background: transparent; }
+  .cache-drawer-list::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .13); border-radius: 4px; border: 2px solid var(--ink-0); }
+  .cache-drawer .cache-result .result-title-wrap { max-width: 52%; }
+  .cache-drawer-pagination {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--rule);
+  }
+  .cache-page-info { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
   .source-tabs { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: -2px 0 10px; }
   .source-tab {
     position: relative; flex: none; padding: 3px 0 6px;
@@ -2885,6 +2919,7 @@
     .result-actions { margin-left: 0; flex-wrap: wrap; }
     .modal { width: 96vw; max-width: 96vw; max-height: 86vh; }
     .modal-overlay { padding: 8px; }
+    .cache-drawer { max-height: min(72vh, 640px); }
   }
 `;
 	function div(className, text) {
@@ -2911,9 +2946,16 @@
 		tabEls = new Map();
 		statusPill = null;
 		modalEl = null;
+		cacheDrawerEl = null;
+		cacheDrawerContentEl = null;
+		cacheSearchInputEl = null;
+		cacheManagerOpen = false;
+		cacheSearchQuery = "";
+		cachePage = 1;
 		visible = false;
 		activeTab = "subs";
 		sourceFilter = "all";
+		activeResultKey = null;
 		identity = null;
 		progress = null;
 		currentSubtitle = null;
@@ -2989,12 +3031,14 @@
 			if (this.identity?.videoKey !== identity?.videoKey) {
 				this.codeDraft = null;
 				this.sameCodeSubtitles = [];
+				this.activeResultKey = null;
 			}
 			this.identity = identity;
 			this.requestRender(["subs"]);
 		}
 		setProgress(progress) {
 			if (progress === null || !progress.done && (this.progress === null || this.progress.done)) this.sourceFilter = "all";
+			if (progress === null) this.activeResultKey = null;
 			this.progress = progress;
 			this.requestRender(["subs"]);
 		}
@@ -3002,8 +3046,16 @@
 			this.sourceFilter = "all";
 		}
 		setCurrentSubtitle(title, subtitleId = null) {
+			if (this.currentSubtitleId !== subtitleId) this.activeResultKey = null;
 			this.currentSubtitle = title;
 			this.currentSubtitleId = subtitleId;
+			this.updateCacheManager();
+			this.requestRender(["subs"]);
+		}
+		setActiveResult(result) {
+			const next = result ? resultIdentityKey(result) : null;
+			if (next === this.activeResultKey) return;
+			this.activeResultKey = next;
 			this.requestRender(["subs"]);
 		}
 		setCachedSubtitles(subtitles) {
@@ -3018,6 +3070,7 @@
 			this.allCachedSubtitles = [...subtitles].sort((a, b) => Math.max(b.lastUsedAt ?? 0, b.createdAt ?? 0) - Math.max(a.lastUsedAt ?? 0, a.createdAt ?? 0));
 			const ids = new Set(this.allCachedSubtitles.map((item) => item.id));
 			for (const id of this.selectedCacheIds) if (!ids.has(id)) this.selectedCacheIds.delete(id);
+			this.updateCacheManager();
 			this.requestRender(["cache"]);
 		}
 		setRemoteSubtitles(subtitles) {
@@ -3031,7 +3084,10 @@
 		setCacheSummary(summary) {
 			const changed = this.cacheSummary.count !== summary.count || this.cacheSummary.bytes !== summary.bytes;
 			this.cacheSummary = summary;
-			if (changed) this.requestRender(["cache"]);
+			if (changed) {
+				this.updateCacheManager();
+				this.requestRender(["cache"]);
+			}
 		}
 		setSettings(settings, updateView = true) {
 			this.settings = settings;
@@ -3071,8 +3127,24 @@
 				this.positioning = false;
 				this.callbacks.onPositioningChange(false);
 			}
+			this.closeCacheManager();
 			this.visible = false;
 			this.panelEl?.classList.remove("open");
+		}
+		openCacheManager() {
+			if (!this.cacheDrawerEl) return;
+			this.cacheManagerOpen = true;
+			this.cacheSearchQuery = "";
+			this.cachePage = 1;
+			if (this.cacheSearchInputEl) this.cacheSearchInputEl.value = "";
+			this.cacheDrawerEl.classList.add("open");
+			this.updateCacheManager();
+			this.positionPanel();
+		}
+		closeCacheManager() {
+			if (!this.cacheManagerOpen) return;
+			this.cacheManagerOpen = false;
+			this.cacheDrawerEl?.classList.remove("open");
 		}
 		isOpen() {
 			return this.visible;
@@ -3307,6 +3379,10 @@
 				this.closePreview();
 				return;
 			}
+			if (this.cacheManagerOpen) {
+				this.closeCacheManager();
+				return;
+			}
 			if (this.positioning) {
 				this.setPositioning(false);
 				this.callbacks.onPositioningChange(false);
@@ -3405,8 +3481,193 @@
 			this.root.appendChild(panel);
 			this.panelEl = panel;
 			this.bodyEl = body;
+			this.buildCacheDrawer();
 			this.updateStatusPill();
 			this.setActiveTab(this.activeTab);
+		}
+		buildCacheDrawer() {
+			if (!this.root) return;
+			const drawer = div("cache-drawer");
+			drawer.setAttribute("role", "dialog");
+			drawer.setAttribute("aria-label", "缓存字幕管理");
+			const header = div("header");
+			header.appendChild(div("title", "缓存字幕管理"));
+			const closeButton = btn("close", "×", () => this.closeCacheManager());
+			closeButton.setAttribute("aria-label", "关闭缓存字幕管理");
+			header.appendChild(closeButton);
+			drawer.appendChild(header);
+			const searchRow = div("cache-search-row");
+			const searchInput = document.createElement("input");
+			searchInput.type = "search";
+			searchInput.className = "input";
+			searchInput.placeholder = "搜索标题 / 番号 / 来源";
+			searchInput.setAttribute("aria-label", "搜索缓存字幕");
+			searchInput.addEventListener("input", () => {
+				this.cacheSearchQuery = searchInput.value;
+				this.cachePage = 1;
+				this.updateCacheManager();
+			});
+			searchRow.appendChild(searchInput);
+			const clearButton = btn("btn btn-ghost btn-sm", "清空", () => {
+				searchInput.value = "";
+				this.cacheSearchQuery = "";
+				this.cachePage = 1;
+				this.updateCacheManager();
+				searchInput.focus();
+			});
+			clearButton.setAttribute("aria-label", "清空缓存搜索");
+			searchRow.appendChild(clearButton);
+			drawer.appendChild(searchRow);
+			const content = div("cache-drawer-content");
+			drawer.appendChild(content);
+			this.root.appendChild(drawer);
+			this.cacheDrawerEl = drawer;
+			this.cacheDrawerContentEl = content;
+			this.cacheSearchInputEl = searchInput;
+		}
+		updateCacheManager() {
+			const content = this.cacheDrawerContentEl;
+			if (!content || !this.cacheManagerOpen) return;
+			const all = this.allCachedSubtitles;
+			const query = this.cacheSearchQuery.trim();
+			const filtered = this.filterCacheSubtitles(query);
+			const totalPages = Math.max(1, Math.ceil(filtered.length / CACHE_PAGE_SIZE));
+			this.cachePage = Math.min(Math.max(1, this.cachePage), totalPages);
+			const pageItems = filtered.slice((this.cachePage - 1) * CACHE_PAGE_SIZE, this.cachePage * CACHE_PAGE_SIZE);
+			content.replaceChildren();
+			const toolbar = div("cache-toolbar");
+			const selectAllLabel = document.createElement("label");
+			selectAllLabel.className = "cache-select-all";
+			const selectAll = document.createElement("input");
+			selectAll.type = "checkbox";
+			selectAll.className = "cache-check";
+			selectAll.setAttribute("aria-label", "全选当前缓存筛选结果");
+			selectAllLabel.appendChild(selectAll);
+			const selectText = document.createElement("span");
+			selectAllLabel.appendChild(selectText);
+			toolbar.appendChild(selectAllLabel);
+			const exportSelectedBtn = btn("btn btn-ghost btn-sm", "导出所选", () => {
+				this.callbacks.onExportSubtitles(all.filter((item) => this.selectedCacheIds.has(item.id)));
+			});
+			exportSelectedBtn.title = "将勾选的字幕打包为 115autosubtitle-selected.zip";
+			toolbar.appendChild(exportSelectedBtn);
+			const exportAllBtn = btn("btn btn-ghost btn-sm", "导出全部", () => this.callbacks.onExportAll());
+			exportAllBtn.title = "将所有字幕打包为 115autosubtitle.zip";
+			exportAllBtn.disabled = all.length === 0;
+			toolbar.appendChild(exportAllBtn);
+			content.appendChild(toolbar);
+			const summaryParts = [`共 ${all.length} 条缓存`];
+			if (query) summaryParts.push(`匹配 ${filtered.length} 条`);
+			const totalBytes = all.reduce((sum, item) => sum + item.rawBlob.size, 0);
+			if (all.length > 0) summaryParts.push(formatSize(totalBytes));
+			content.appendChild(div("info cache-drawer-info", summaryParts.join(" · ")));
+			const list = div("cache-drawer-list");
+			content.appendChild(list);
+			const selectedTotal = () => all.reduce((count, item) => count + (this.selectedCacheIds.has(item.id) ? 1 : 0), 0);
+			const updateToolbar = () => {
+				const selected = selectedTotal();
+				const selectedInFiltered = filtered.reduce((count, item) => count + (this.selectedCacheIds.has(item.id) ? 1 : 0), 0);
+				selectText.textContent = selected > 0 ? `全选 · 已选 ${selected}/${all.length}` : `全选（${filtered.length}）`;
+				exportSelectedBtn.disabled = selected === 0;
+				exportSelectedBtn.textContent = selected > 0 ? `导出所选（${selected}）` : "导出所选";
+				selectAll.checked = filtered.length > 0 && selectedInFiltered === filtered.length;
+				selectAll.indeterminate = selectedInFiltered > 0 && selectedInFiltered < filtered.length;
+				for (const check of list.querySelectorAll("input[data-cache-id]")) check.checked = this.selectedCacheIds.has(check.dataset.cacheId ?? "");
+			};
+			selectAll.addEventListener("change", () => {
+				if (selectAll.checked) for (const item of filtered) this.selectedCacheIds.add(item.id);
+				else for (const item of filtered) this.selectedCacheIds.delete(item.id);
+				updateToolbar();
+			});
+			if (all.length === 0) list.appendChild(div("empty", "还没有缓存字幕；在「字幕」页搜索或导入字幕后会自动缓存到这里。"));
+			else if (filtered.length === 0) list.appendChild(div("empty", `没有找到匹配「${query}」的缓存字幕`));
+			else for (const sub of pageItems) {
+				const active = sub.id === this.currentSubtitleId;
+				const row = div(`result cache-result${active ? " active" : ""}`);
+				const head = div("result-head");
+				const check = document.createElement("input");
+				check.type = "checkbox";
+				check.className = "cache-check";
+				check.dataset.cacheId = sub.id;
+				check.checked = this.selectedCacheIds.has(sub.id);
+				check.setAttribute("aria-label", `选择缓存字幕 ${sub.title}`);
+				check.addEventListener("change", () => {
+					if (check.checked) this.selectedCacheIds.add(sub.id);
+					else this.selectedCacheIds.delete(sub.id);
+					updateToolbar();
+				});
+				head.appendChild(check);
+				const titleWrap = div("result-title-wrap");
+				const titleEl = div("result-title", sub.title);
+				titleEl.title = sub.title;
+				titleWrap.appendChild(titleEl);
+				if (active) {
+					const badge = document.createElement("span");
+					badge.className = "badge-active";
+					badge.textContent = "使用中";
+					titleWrap.appendChild(badge);
+				}
+				head.appendChild(titleWrap);
+				const actions = div("result-actions");
+				const singleExport = btn("btn btn-sm btn-ghost", "导出", () => this.callbacks.onExportSubtitle(sub));
+				singleExport.title = "导出这条字幕文件";
+				actions.appendChild(singleExport);
+				actions.appendChild(btn("btn btn-sm btn-ghost", "查看", () => {
+					this.previewCached(sub);
+				}));
+				actions.appendChild(btn("btn btn-sm btn-danger", "删除", () => this.callbacks.onDeleteSubtitle(sub.id)));
+				head.appendChild(actions);
+				row.appendChild(head);
+				const providerName = providerManager.get(sub.providerId)?.name ?? sub.providerId;
+				const metaParts = [
+					sub.code || "无番号",
+					sub.format.toUpperCase(),
+					`${sub.cueCount} 条`,
+					formatSize(sub.rawBlob.size),
+					providerName
+				];
+				if (sub.lastUsedAt) metaParts.push(`最近使用 ${formatCacheDate(sub.lastUsedAt)}`);
+				const metaText = metaParts.join(" · ");
+				const metaEl = div("result-meta", metaText);
+				metaEl.title = metaText;
+				row.appendChild(metaEl);
+				list.appendChild(row);
+			}
+			const pagination = div("cache-drawer-pagination");
+			const prevButton = btn("btn btn-ghost btn-sm", "上一页", () => {
+				if (this.cachePage <= 1) return;
+				this.cachePage--;
+				this.updateCacheManager();
+			});
+			prevButton.setAttribute("aria-label", "上一页缓存字幕");
+			prevButton.disabled = this.cachePage <= 1;
+			pagination.appendChild(prevButton);
+			pagination.appendChild(div("cache-page-info", `第 ${this.cachePage} / ${totalPages} 页`));
+			const nextButton = btn("btn btn-ghost btn-sm", "下一页", () => {
+				if (this.cachePage >= totalPages) return;
+				this.cachePage++;
+				this.updateCacheManager();
+			});
+			nextButton.setAttribute("aria-label", "下一页缓存字幕");
+			nextButton.disabled = this.cachePage >= totalPages;
+			pagination.appendChild(nextButton);
+			content.appendChild(pagination);
+			updateToolbar();
+			this.positionCacheManager();
+		}
+		filterCacheSubtitles(query) {
+			const needle = query.trim().toLowerCase();
+			if (!needle) return this.allCachedSubtitles;
+			return this.allCachedSubtitles.filter((sub) => {
+				const providerName = providerManager.get(sub.providerId)?.name ?? sub.providerId;
+				return [
+					sub.title,
+					sub.code ?? "",
+					sub.language ?? "",
+					sub.format,
+					providerName
+				].some((value) => value.toLowerCase().includes(needle));
+			});
 		}
 		setActiveTab(tab) {
 			if (this.activeTab !== tab && this.bodyEl) this.bodyEl.scrollTop = 0;
@@ -3534,6 +3795,10 @@
 			});
 			actionRow.appendChild(importBtn);
 			actionRow.appendChild(fileInput);
+			const cacheManagerBtn = btn("btn btn-ghost", "缓存字幕管理", () => this.openCacheManager());
+			cacheManagerBtn.setAttribute("aria-label", "打开缓存字幕管理");
+			cacheManagerBtn.title = `在侧边窗口浏览全部 ${this.allCachedSubtitles.length} 条缓存字幕`;
+			actionRow.appendChild(cacheManagerBtn);
 			searchSection.appendChild(actionRow);
 			pane.appendChild(searchSection);
 			const online = this.renderOnlineResults();
@@ -3597,6 +3862,7 @@
 					title: result.title,
 					meta,
 					reasons: result.matchReasons,
+					active: this.isResultActive(result),
 					actions: [
 						{
 							label: "使用",
@@ -4158,7 +4424,21 @@
 			if (this.remoteSummary.count > 0) overviewSection.appendChild(div("info", `已通过 GM 同步索引：${this.remoteSummary.origins.join("、")}`));
 			overviewSection.appendChild(div("info", currentCount > 0 ? `当前视频有 ${currentCount} 条缓存字幕，可在「字幕」页查看、使用或删除。` : "当前视频还没有缓存字幕；在「字幕」页搜索或导入后会自动缓存。"));
 			pane.appendChild(overviewSection);
-			pane.appendChild(this.renderAllCacheSection(all));
+			const manageSection = div("section");
+			manageSection.appendChild(div("section-title", `缓存字幕（${all.length}）`));
+			manageSection.appendChild(div("info", "全部缓存字幕在独立管理窗口中展示：支持搜索（不区分大小写）、每页 20 条上下翻页、查看、单条导出、勾选批量导出与删除。"));
+			const manageRow = div("row");
+			const manageBtn = btn("btn btn-ghost btn-sm", "缓存字幕管理", () => this.openCacheManager());
+			manageBtn.setAttribute("aria-label", "打开缓存字幕管理");
+			manageBtn.title = `在侧边窗口浏览全部 ${all.length} 条缓存字幕`;
+			manageRow.appendChild(manageBtn);
+			const manageHint = div("value", `共 ${all.length} 条 · 每页 ${CACHE_PAGE_SIZE} 条`);
+			manageHint.style.minWidth = "0";
+			manageHint.style.flex = "1";
+			manageHint.style.textAlign = "left";
+			manageRow.appendChild(manageHint);
+			manageSection.appendChild(manageRow);
+			pane.appendChild(manageSection);
 			const maintainSection = div("section");
 			maintainSection.appendChild(div("section-title", "维护"));
 			const dedupeRow = div("row");
@@ -4203,102 +4483,6 @@
 			dangerSection.appendChild(clearRow);
 			pane.appendChild(dangerSection);
 			return pane;
-		}
-		renderAllCacheSection(all) {
-			const section = div("section");
-			section.appendChild(div("section-title", `缓存字幕（${all.length}）`));
-			const toolbar = div("cache-toolbar");
-			const selectAllLabel = document.createElement("label");
-			selectAllLabel.className = "cache-select-all";
-			const selectAll = document.createElement("input");
-			selectAll.type = "checkbox";
-			selectAll.className = "cache-check";
-			selectAll.setAttribute("aria-label", "全选缓存字幕");
-			selectAllLabel.appendChild(selectAll);
-			const selectText = document.createElement("span");
-			selectAllLabel.appendChild(selectText);
-			toolbar.appendChild(selectAllLabel);
-			const exportSelectedBtn = btn("btn btn-ghost btn-sm", "导出所选", () => {
-				this.callbacks.onExportSubtitles(all.filter((item) => this.selectedCacheIds.has(item.id)));
-			});
-			exportSelectedBtn.title = "将勾选的字幕打包为 115autosubtitle-selected.zip";
-			toolbar.appendChild(exportSelectedBtn);
-			const exportAllBtn = btn("btn btn-ghost btn-sm", "导出全部", () => this.callbacks.onExportAll());
-			exportAllBtn.title = "将所有字幕打包为 115autosubtitle.zip";
-			exportAllBtn.disabled = all.length === 0;
-			toolbar.appendChild(exportAllBtn);
-			section.appendChild(toolbar);
-			const updateSelection = () => {
-				const count = all.filter((item) => this.selectedCacheIds.has(item.id)).length;
-				selectText.textContent = count > 0 ? `全选 · 已选 ${count}/${all.length}` : `全选（${all.length}）`;
-				exportSelectedBtn.disabled = count === 0;
-				exportSelectedBtn.textContent = count > 0 ? `导出所选（${count}）` : "导出所选";
-				selectAll.checked = count > 0 && count === all.length;
-				selectAll.indeterminate = count > 0 && count < all.length;
-			};
-			selectAll.addEventListener("change", () => {
-				if (selectAll.checked) for (const item of all) this.selectedCacheIds.add(item.id);
-				else for (const item of all) this.selectedCacheIds.delete(item.id);
-				this.requestRender(["cache"]);
-			});
-			updateSelection();
-			if (all.length === 0) {
-				section.appendChild(div("info", "还没有缓存字幕；在「字幕」页搜索或导入字幕成功后，会自动缓存到这里。"));
-				return section;
-			}
-			section.appendChild(div("info", "勾选后点「导出所选」打包为 ZIP；单行「导出」直接导出该条字幕文件，「删除」只移除这一条。"));
-			for (const sub of all) {
-				const active = sub.id === this.currentSubtitleId;
-				const row = div(`result cache-result${active ? " active" : ""}`);
-				const head = div("result-head");
-				const check = document.createElement("input");
-				check.type = "checkbox";
-				check.className = "cache-check";
-				check.checked = this.selectedCacheIds.has(sub.id);
-				check.setAttribute("aria-label", `选择缓存字幕 ${sub.title}`);
-				check.addEventListener("change", () => {
-					if (check.checked) this.selectedCacheIds.add(sub.id);
-					else this.selectedCacheIds.delete(sub.id);
-					updateSelection();
-				});
-				head.appendChild(check);
-				const titleWrap = div("result-title-wrap");
-				const titleEl = div("result-title", sub.title);
-				titleEl.title = sub.title;
-				titleWrap.appendChild(titleEl);
-				if (active) {
-					const badge = document.createElement("span");
-					badge.className = "badge-active";
-					badge.textContent = "使用中";
-					titleWrap.appendChild(badge);
-				}
-				head.appendChild(titleWrap);
-				const actions = div("result-actions");
-				const singleExport = btn("btn btn-sm btn-ghost", "导出", () => this.callbacks.onExportSubtitle(sub));
-				singleExport.title = "导出这条字幕文件";
-				actions.appendChild(singleExport);
-				actions.appendChild(btn("btn btn-sm btn-ghost", "查看", () => {
-					this.previewCached(sub);
-				}));
-				actions.appendChild(btn("btn btn-sm btn-danger", "删除", () => this.callbacks.onDeleteSubtitle(sub.id)));
-				head.appendChild(actions);
-				row.appendChild(head);
-				const providerName = providerManager.get(sub.providerId)?.name ?? sub.providerId;
-				const metaParts = [
-					sub.code || "无番号",
-					sub.format.toUpperCase(),
-					`${sub.cueCount} 条`,
-					formatSize(sub.rawBlob.size),
-					providerName
-				];
-				if (sub.lastUsedAt) metaParts.push(`最近使用 ${formatCacheDate(sub.lastUsedAt)}`);
-				const metaText = metaParts.join(" · ");
-				const metaEl = div("result-meta", metaText);
-				metaEl.title = metaText;
-				row.appendChild(metaEl);
-				section.appendChild(row);
-			}
-			return section;
 		}
 		fontRow(current) {
 			const row = div("row");
@@ -4377,6 +4561,11 @@
 			chip.textContent = `${name} ${label}`;
 			if (state.errorMessage) chip.title = state.errorMessage;
 			return chip;
+		}
+		isResultActive(result) {
+			if (this.activeResultKey) return resultIdentityKey(result) === this.activeResultKey;
+			const current = this.cachedSubtitles.find((item) => item.id === this.currentSubtitleId);
+			return !!current?.sourceResult && resultIdentityKey(current.sourceResult) === resultIdentityKey(result);
 		}
 		createSubtitleRow(opts) {
 			const active = opts.active === true;
@@ -4480,6 +4669,29 @@
 			panel.style.top = `${Math.round(top)}px`;
 			panel.style.right = "auto";
 			panel.style.bottom = "auto";
+			this.positionCacheManager();
+		}
+		positionCacheManager() {
+			const drawer = this.cacheDrawerEl;
+			const panel = this.panelEl;
+			if (!drawer || !panel || !this.cacheManagerOpen) return;
+			const margin = 8;
+			const gap = 8;
+			const panelRect = panel.getBoundingClientRect();
+			const drawerWidth = drawer.offsetWidth || 440;
+			const drawerHeight = drawer.offsetHeight || 420;
+			let left = panelRect.left - gap - drawerWidth;
+			if (left < margin) {
+				const onRight = panelRect.right + gap;
+				if (onRight + drawerWidth <= window.innerWidth - margin) left = onRight;
+			}
+			left = Math.min(Math.max(margin, left), Math.max(margin, window.innerWidth - drawerWidth - margin));
+			let top = panelRect.top;
+			top = Math.min(Math.max(margin, top), Math.max(margin, window.innerHeight - drawerHeight - margin));
+			drawer.style.left = `${Math.round(left)}px`;
+			drawer.style.top = `${Math.round(top)}px`;
+			drawer.style.right = "auto";
+			drawer.style.bottom = "auto";
 		}
 		teardownPlayerControls() {
 			this.playerBarObserver?.disconnect();
@@ -4507,6 +4719,11 @@
 			this.bodyEl = null;
 			this.tabEls.clear();
 			this.statusPill = null;
+			this.cacheDrawerEl = null;
+			this.cacheDrawerContentEl = null;
+			this.cacheSearchInputEl = null;
+			this.cacheManagerOpen = false;
+			this.activeResultKey = null;
 			this.stylePreviewStyleEl = null;
 			this.stylePreviewPatch = null;
 		}
@@ -4547,6 +4764,9 @@
 				tone: "busy"
 			};
 		}
+	}
+	function resultIdentityKey(result) {
+		return `${result.providerId}\u0000${result.sourceId || result.title}`;
 	}
 	function formatCacheDate(timestamp) {
 		const date = new Date(timestamp);
@@ -6656,11 +6876,12 @@
 		document.addEventListener("visibilitychange", () => {
 			if (document.visibilityState === "visible" && panel.isOpen()) refreshRemoteCache();
 		});
-		function applySubtitle(title, subtitleId, cues, note) {
+		function applySubtitle(title, subtitleId, cues, note, selectedResult) {
 			controller.selectSubtitle(subtitleId, cues);
 			controller.setSubtitleVisible(true);
 			panel.setSubtitleVisible(true);
 			panel.setCurrentSubtitle(title, subtitleId);
+			panel.setActiveResult(selectedResult ?? null);
 			logger.info(`应用字幕：${title}（${cues.length} 条）`);
 			const hasCueNow = controller.getActiveCueCount() > 0;
 			const suffix = note ? `（${note}）` : "";
@@ -6763,7 +6984,7 @@
 				};
 				await subtitleRepository.save(copy);
 				await subtitleRepository.setSelectedForVideo(identity.videoKey, copy.id);
-				applySubtitle(copy.title, copy.id, copy.cues, "已复用同番号缓存");
+				applySubtitle(copy.title, copy.id, copy.cues, "已复用同番号缓存", copy.sourceResult ?? null);
 				refreshCacheList();
 				publishMetadata();
 				enforceCacheLimit();
@@ -7033,7 +7254,7 @@
 					}
 					current = await ensureCurrentParser(current);
 					await subtitleRepository.setSelectedForVideo(latestIdentity.videoKey, current.id);
-					applySubtitle(current.title, current.id, current.cues, `已从 ${meta.origin} 恢复`);
+					applySubtitle(current.title, current.id, current.cues, `已从 ${meta.origin} 恢复`, meta.sourceResult);
 					refreshCacheList();
 					publishMetadata();
 					return true;
@@ -7062,7 +7283,7 @@
 				const replaced = await replaceCachedByCode(record.code, record.id);
 				await subtitleRepository.setSelectedForVideo(latestIdentity.videoKey, record.id);
 				const note = joinNotes(replaced > 0 ? `已从 ${meta.origin} 恢复，替换 ${replaced} 条旧缓存` : `已从 ${meta.origin} 恢复`, conversionNote(source));
-				applySubtitle(record.title, record.id, parsed.cues, note);
+				applySubtitle(record.title, record.id, parsed.cues, note, meta.sourceResult);
 				refreshCacheList();
 				publishMetadata();
 				enforceCacheLimit();
@@ -7113,7 +7334,7 @@
 						} catch (e) {
 							logger.warn("更新字幕缓存失败，仍使用已解析内容", e);
 						}
-						applySubtitle(current.title, current.id, current.cues, "缓存命中，无需重复下载");
+						applySubtitle(current.title, current.id, current.cues, "缓存命中，无需重复下载", result);
 						refreshCacheList();
 						publishMetadata();
 						maybeAutoUploadSubtitle(current, identity);
@@ -7150,7 +7371,7 @@
 						} catch (e) {
 							logger.warn("更新字幕缓存失败，仍使用已解析内容", e);
 						}
-						applySubtitle(current.title, current.id, current.cues, "内容相同，已复用缓存");
+						applySubtitle(current.title, current.id, current.cues, "内容相同，已复用缓存", result);
 						refreshCacheList();
 						publishMetadata();
 						maybeAutoUploadSubtitle(current, identity);
@@ -7185,7 +7406,7 @@
 						cacheFailed = true;
 						logger.warn("写入字幕缓存失败，但仍应用字幕", e);
 					}
-					applySubtitle(title, record.id, parsed.cues, joinNotes(cacheFailed ? "字幕已生效，但缓存写入失败" : replaced > 0 ? `已替换同番号旧缓存 ${replaced} 条` : void 0, conversionNote(source)));
+					applySubtitle(title, record.id, parsed.cues, joinNotes(cacheFailed ? "字幕已生效，但缓存写入失败" : replaced > 0 ? `已替换同番号旧缓存 ${replaced} 条` : void 0, conversionNote(source)), result);
 					refreshCacheList();
 					if (!cacheFailed) {
 						publishMetadata();
@@ -7193,7 +7414,7 @@
 					}
 					maybeAutoUploadSubtitle(record, identity);
 				} else {
-					applySubtitle(title, null, parsed.cues, conversionNote(source));
+					applySubtitle(title, null, parsed.cues, conversionNote(source), result);
 					logger.info("已加载字幕但未检测到视频，无法关联缓存");
 				}
 			} catch (e) {
@@ -7379,7 +7600,7 @@
 				} catch (e) {
 					logger.warn("更新缓存选中状态失败，仍应用字幕", e);
 				}
-				applySubtitle(current.title, current.id, current.cues);
+				applySubtitle(current.title, current.id, current.cues, void 0, current.sourceResult ?? null);
 				refreshCacheList();
 				publishMetadata();
 				maybeAutoUploadSubtitle(current, identity);

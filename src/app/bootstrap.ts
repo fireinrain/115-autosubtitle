@@ -412,11 +412,15 @@ export async function bootstrap(): Promise<void> {
       subtitleId: string | null,
       cues: SubtitleCue[],
       note?: string,
+      selectedResult?: SubtitleSearchResult | null,
   ): void {
     controller.selectSubtitle(subtitleId, cues);
     controller.setSubtitleVisible(true);
     panel.setSubtitleVisible(true);
     panel.setCurrentSubtitle(title, subtitleId);
+    // 标记在线搜索结果高亮：只有由在线结果触发的应用才传 selectedResult，
+    // 本地导入 / 自动恢复传 null 会清掉旧高亮。
+    panel.setActiveResult(selectedResult ?? null);
     logger.info(`应用字幕：${title}（${cues.length} 条）`);
 
     const activeCount = controller.getActiveCueCount();
@@ -547,7 +551,7 @@ export async function bootstrap(): Promise<void> {
       };
       await subtitleRepository.save(copy);
       await subtitleRepository.setSelectedForVideo(identity.videoKey, copy.id);
-      applySubtitle(copy.title, copy.id, copy.cues, "已复用同番号缓存");
+      applySubtitle(copy.title, copy.id, copy.cues, "已复用同番号缓存", copy.sourceResult ?? null);
       void refreshCacheList();
       publishMetadata();
       void enforceCacheLimit();
@@ -922,7 +926,7 @@ export async function bootstrap(): Promise<void> {
         }
         current = await ensureCurrentParser(current);
         await subtitleRepository.setSelectedForVideo(latestIdentity.videoKey, current.id);
-        applySubtitle(current.title, current.id, current.cues, `已从 ${meta.origin} 恢复`);
+        applySubtitle(current.title, current.id, current.cues, `已从 ${meta.origin} 恢复`, meta.sourceResult);
         void refreshCacheList();
         publishMetadata();
         return true;
@@ -963,7 +967,7 @@ export async function bootstrap(): Promise<void> {
               : `已从 ${meta.origin} 恢复`,
           conversionNote(source),
       );
-      applySubtitle(record.title, record.id, parsed.cues, note);
+      applySubtitle(record.title, record.id, parsed.cues, note, meta.sourceResult);
       void refreshCacheList();
       publishMetadata();
       void enforceCacheLimit();
@@ -1024,7 +1028,7 @@ export async function bootstrap(): Promise<void> {
           } catch (e) {
             logger.warn("更新字幕缓存失败，仍使用已解析内容", e);
           }
-          applySubtitle(current.title, current.id, current.cues, "缓存命中，无需重复下载");
+          applySubtitle(current.title, current.id, current.cues, "缓存命中，无需重复下载", result);
           void refreshCacheList();
           publishMetadata();
           void maybeAutoUploadSubtitle(current, identity);
@@ -1063,7 +1067,7 @@ export async function bootstrap(): Promise<void> {
           } catch (e) {
             logger.warn("更新字幕缓存失败，仍使用已解析内容", e);
           }
-          applySubtitle(current.title, current.id, current.cues, "内容相同，已复用缓存");
+          applySubtitle(current.title, current.id, current.cues, "内容相同，已复用缓存", result);
           void refreshCacheList();
           publishMetadata();
           void maybeAutoUploadSubtitle(current, identity);
@@ -1112,6 +1116,7 @@ export async function bootstrap(): Promise<void> {
                     : replaced > 0 ? `已替换同番号旧缓存 ${replaced} 条` : undefined,
                 conversionNote(source),
             ),
+            result,
         );
         void refreshCacheList();
         if (!cacheFailed) {
@@ -1120,7 +1125,7 @@ export async function bootstrap(): Promise<void> {
         }
         void maybeAutoUploadSubtitle(record, identity);
       } else {
-        applySubtitle(title, null, parsed.cues, conversionNote(source));
+        applySubtitle(title, null, parsed.cues, conversionNote(source), result);
         logger.info("已加载字幕但未检测到视频，无法关联缓存");
       }
     } catch (e) {
@@ -1313,7 +1318,7 @@ export async function bootstrap(): Promise<void> {
           logger.warn("更新缓存选中状态失败，仍应用字幕", e);
         }
       }
-      applySubtitle(current.title, current.id, current.cues);
+      applySubtitle(current.title, current.id, current.cues, undefined, current.sourceResult ?? null);
       void refreshCacheList();
       publishMetadata();
       void maybeAutoUploadSubtitle(current, identity);
